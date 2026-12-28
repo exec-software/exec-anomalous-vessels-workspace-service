@@ -2,8 +2,23 @@
 
 This pre-alpha service presents the desktop workspace and the Ny Uniscreen
 guest in [Anomalous](https://github.com/exec-software/exec-anomalous).
-The guest composites its scene on the CPU and sends RGB rows to the kernel.
+By default the guest composites its scene on the CPU and sends RGB rows to the kernel.
 The service mounts at `vessels/workspace-service`.
+
+## Present a scene through QEMU
+
+Build the workspace service with `uniscreen_queue` in an assembled image
+with the matching private display handler. This feature includes `uniscreen`.
+The guest asks the selected host renderer to paint the current display list.
+Ny can read the active provider at `exec_anomalous_vessel_workspace_display_word(12)`.
+Values 3 and 4 identify hosted Radeon and the Mesa reference respectively.
+Zero means CPU rows. The guest remains on CPU when the kernel has no provider.
+
+The [queue contract](docs/adr/0002-stream-uniscreen-scenes.md) covers the
+record order and the response to a provider denial. Linux hosts can call
+`composition::decode_scene(ops, layers, blur, records)` after checking and
+assembling the chunks. The decoder takes the record bytes without packet
+headers. Run the standalone tests below to check both ends of the encoding.
 
 ## Compare a hosted renderer
 

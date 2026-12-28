@@ -5,6 +5,11 @@
 
 #[path = "uniscreen_gradient.rs"]
 mod uniscreen_gradient;
+#[cfg(any(feature = "uniscreen_queue", target_os = "linux", test))]
+#[path = "uniscreen_queue.rs"]
+mod uniscreen_queue;
+#[cfg(any(feature = "uniscreen_queue", test))]
+pub(crate) use uniscreen_queue::scene_queue;
 #[path = "uniscreen_type.rs"]
 mod uniscreen_type;
 
