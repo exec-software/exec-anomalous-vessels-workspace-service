@@ -1,18 +1,41 @@
-# anomalous-vessels-workspace-service
+# Anomalous workspace service
 
-Desktop workspace and Uniscreen guest service. This unit mounts at `vessels/workspace-service` in
-[Anomalous](https://github.com/exec-software/exec-anomalous).
+This pre-alpha service presents the desktop workspace and the Ny Uniscreen
+guest in [Anomalous](https://github.com/exec-software/exec-anomalous).
+The guest composites its scene on the CPU and sends RGB rows to the kernel.
+The service mounts at `vessels/workspace-service`.
+
+## Compare a hosted renderer
+
+On Linux, a renderer can include [the raster module](src/uniscreen_raster.rs)
+and use `composition::visit` to read each command and its layer in paint
+order. The return value identifies the first group after a backdrop blur,
+if active. Use `glyph_coverage` for clipped glyph rows in units of 1/16,000
+of a pixel and `gradient_roots` for the Q15 distance table. Compare the
+result with `composition::rows` on the same commands.
+
+The [host interface](docs/adr/0001-share-uniscreen-raster-inputs.md)
+requires no GPU access. Run its tests from a standalone checkout using
+the [Anomalous Rust toolchain](https://github.com/exec-software/exec-anomalous/blob/main/rust-toolchain.toml).
+
+```sh
+mkdir -p target
+rustc --edition 2024 --test -D warnings src/uniscreen_raster.rs -o target/raster-tests
+target/raster-tests
+```
 
 ## Build and test
 
 Run `./setup.sh --components` in the Anomalous root to fetch the reviewed
 revisions. The root supplies the workspace, toolchain selection and integration
-targets. Follow its prerequisites for the selected target. To try local changes,
-edit the mounted checkout and run these commands from this unit's directory.
+targets. Make changes in a standalone clone. To verify a reviewed revision,
+select its commit in the Anomalous source inventory and mount, then run the
+following commands from the mounted directory.
 
 ```sh
 ../../djinn run -- workspace-image
 ../../djinn run -- workspace-smoke
+../../djinn run -- uniscreen-render-smoke
 ```
 
 ## Package the source
