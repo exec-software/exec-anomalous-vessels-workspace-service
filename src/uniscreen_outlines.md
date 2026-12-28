@@ -56,9 +56,9 @@ checks the coordinate ranges and total of 4,563 words. The guest decodes
 only the prefix needed for the current row, trading a few shifts per edge
 for 13,748 fewer bytes of edge data.
 
-Run `make uniscreen-render-smoke` to compare every decoded glyph with the
+Run `./djinn run -- uniscreen-render-smoke` to compare every decoded glyph with the
 source, including all advances and the full license notice. Run
-`make uniscreen-smoke` to check the guest scanout in QEMU.
+`./djinn run -- uniscreen-smoke` to check the guest scanout in QEMU.
 
 ## Font license
 

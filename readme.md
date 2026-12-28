@@ -30,3 +30,5 @@ use the commands above.
 
 The initial commit preserves the exact [original source tree](https://github.com/exec-software/exec-anomalous/tree/bf6f6efb24af3ba1030d6426e3b54ba278bbeab0/vessels/anomalous-workspace-service).
 Earlier changes remain in the [Anomalous history](https://github.com/exec-software/exec-anomalous/commits/bf6f6efb24af3ba1030d6426e3b54ba278bbeab0/vessels/anomalous-workspace-service).
+
+The [outline subset and its license](src/uniscreen_outlines.md) accompany the desktop service.
