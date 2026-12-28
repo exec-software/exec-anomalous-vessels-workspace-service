@@ -18,6 +18,12 @@ const fn roots() -> [u32; 193] {
 }
 static root: [u32; 193] = roots();
 
+/// Share the exact Q15 lookup table with the hosted renderer.
+#[cfg(target_os = "linux")]
+pub fn gradient_roots() -> &'static [u32; 193] {
+    &root
+}
+
 // For 0 < squared < 2^52, normalising by an even number of bits places
 // the leading pair in 01..11. Interpolate the mantissa in [1,4), then
 // halve the exponent to return a Q16 distance. This also resolves the

@@ -8,8 +8,12 @@ mod uniscreen_gradient;
 #[path = "uniscreen_type.rs"]
 mod uniscreen_type;
 
+#[cfg(target_os = "linux")]
+pub use uniscreen_gradient::gradient_roots;
 #[cfg(not(test))]
 pub use uniscreen_type::advance;
+#[cfg(target_os = "linux")]
+pub use uniscreen_type::glyph_coverage;
 
 pub const width: usize = 1024;
 pub const height: usize = 768;
@@ -83,6 +87,33 @@ impl composition {
         }
         self.blur = self.count;
         true
+    }
+
+    /// Visit the recorded commands before rasterization. Group zero is the
+    /// implicit base. Empty groups retain their indices. A blur boundary
+    /// names the first foreground group and is active only after it begins.
+    #[cfg(target_os = "linux")]
+    pub fn visit(
+        &self,
+        commands: &[primitive],
+        mut visitor: impl FnMut(usize, [u16; 4], u8, u8, [i16; 4], [u8; 3]),
+    ) -> Option<usize> {
+        let mut index = 0;
+        for (i, op) in commands.iter().enumerate() {
+            while index + 1 < self.count && usize::from(self.groups[index + 1].first) <= i {
+                index += 1;
+            }
+            let group = &self.groups[index];
+            visitor(
+                index,
+                [group.left, group.top, group.right, group.bottom],
+                group.opacity,
+                op.tag,
+                [op.x, op.y, op.end, op.bottom],
+                op.colour,
+            );
+        }
+        (self.blur > 0 && self.blur < self.count).then_some(self.blur)
     }
 
     pub fn rows(&self, commands: &[primitive], mut submit: impl FnMut(usize, &scanline)) {
@@ -461,6 +492,86 @@ mod tests {
 
     fn pixel(row: &scanline, x: usize) -> [u8; 3] {
         row[x * 3..x * 3 + 3].try_into().unwrap()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn visit_preserves_command_order_empty_layers_and_packed_fields() {
+        let ops = [
+            primitive::rectangle(1, 2, 3, 4, 0x123456),
+            primitive::stroke(4, 10, -7, -1, 0xff0000),
+            primitive::gradient(-2, 8, 4096, 129, 0x00ff00, 255),
+        ];
+        let mut scene = composition::new();
+        assert!(scene.begin(1, 0, 0, 5, 5, 255));
+        assert!(scene.blur_before_next_group());
+        assert_eq!(scene.visit(&ops, |_, _, _, _, _, _| {}), None);
+        assert!(scene.begin(1, -3, 20, 40, 800, 94));
+        let mut seen = Vec::new();
+        let blur = scene.visit(&ops, |index, clip, opacity, tag, bounds, rgb| {
+            seen.push((index, clip, opacity, tag, bounds, rgb));
+        });
+        assert_eq!(blur, Some(2));
+        assert_eq!(
+            seen,
+            [
+                (0, [0, 0, 1024, 768], 255, 0, [1, 2, 4, 6], [18, 52, 86]),
+                (2, [0, 20, 37, 768], 94, 1, [-7, -1, 4, 10], [255, 0, 0]),
+                (2, [0, 20, 37, 768], 94, 2, [-2, 8, -1, -3968], [0, 255, 0]),
+            ]
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn visit_keeps_every_group_up_to_the_last_slot() {
+        let mut scene = composition::new();
+        for i in 1..=layer_capacity {
+            assert!(scene.begin(i, 0, 0, 1, 1, 0));
+        }
+        let mut seen = 0;
+        let ops = [primitive::empty; layer_capacity + 1];
+        assert_eq!(
+            scene.visit(&ops, |index, _, _, _, _, _| {
+                assert_eq!(index, seen);
+                seen += 1;
+            }),
+            None
+        );
+        assert_eq!(seen, 25);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn hosted_glyph_coverage_retains_subpixel_area_at_both_edges() {
+        for (x, left, expected) in [
+            (
+                -3,
+                0,
+                &[10000, 10000, 10000, 10000, 10000, 10912, 16000, 4608][..],
+            ),
+            (1019, 1020, &[7168, 15952, 10000, 10000][..]),
+        ] {
+            let mut spans = 0;
+            glyph_coverage(x, 5, 16, b'H', |column, areas| {
+                assert_eq!((column, areas), (left, expected));
+                spans += 1;
+            });
+            assert_eq!(spans, 1);
+        }
+        glyph_coverage(0, 5, 16, b' ', |_, _| panic!("blank glyph"));
+        glyph_coverage(-16, 5, 16, b'H', |_, _| panic!("off screen"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn hosted_gradient_uses_the_same_q15_roots() {
+        let table = gradient_roots();
+        assert_eq!(
+            [table[0], table[17], table[96], table[192]],
+            [32768, 36864, 51811, 65536]
+        );
+        assert!(table.windows(2).all(|pair| pair[0] < pair[1]));
     }
 
     #[test]

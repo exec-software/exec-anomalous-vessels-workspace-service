@@ -159,6 +159,31 @@ pub fn paint_glyph(
     ascii: u8,
     colour: [u8; 3],
 ) {
+    glyph_coverage(x, row_offset, size, ascii, |left, coverage| {
+        const full: u32 = unit as u32 * samples as u32;
+        for (&area, pixel) in coverage.iter().zip(pixels[left * 3..].chunks_exact_mut(3)) {
+            if area == 0 {
+                continue;
+            }
+            let alpha = u32::from(area);
+            for (dest, src) in pixel.iter_mut().zip(colour) {
+                let ink = u32::from(src) * alpha;
+                let background = u32::from(*dest) * (full - alpha);
+                *dest = ((ink + background + full / 2) / full) as u8;
+            }
+        }
+    });
+}
+
+/// Supply one clipped span, starting at a pixel column. Its unrounded
+/// coverage is measured in 16,000 units per pixel. Empty rows emit no span.
+pub fn glyph_coverage(
+    x: i64,
+    row_offset: i64,
+    size: i64,
+    ascii: u8,
+    mut callback: impl FnMut(usize, &[u16]),
+) {
     if !(8..=max_size).contains(&size)
         || !(-size / 4..size + size / 4).contains(&row_offset)
         || x <= -size
@@ -205,22 +230,10 @@ pub fn paint_glyph(
     for band in &bands {
         band.accumulate(&mut coverage);
     }
-    let left = (origin + start) as usize * 3;
-    const full: u32 = unit as u32 * samples as u32;
-    for (&area, pixel) in coverage[start as usize..end as usize]
-        .iter()
-        .zip(pixels[left..].chunks_exact_mut(3))
-    {
-        if area == 0 {
-            continue;
-        }
-        let alpha = u32::from(area);
-        for (dest, src) in pixel.iter_mut().zip(colour) {
-            let ink = u32::from(src) * alpha;
-            let background = u32::from(*dest) * (full - alpha);
-            *dest = ((ink + background + full / 2) / full) as u8;
-        }
-    }
+    callback(
+        (origin + start) as usize,
+        &coverage[start as usize..end as usize],
+    );
 }
 
 #[cfg(test)]
