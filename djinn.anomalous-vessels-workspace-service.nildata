@@ -1,0 +1,33 @@
+nildata 1
+object
+  schema is "djinn.project.v1"
+  name is "anomalous-vessels-workspace-service"
+  version is "v0.1.0"
+  build is an object
+    driver is "project-unit"
+    licenseFile is "license"
+    versionFile is "version"
+    packageFiles is an array
+      item is "Cargo.toml"
+      item is "build.rs"
+      item is "native-remote.ld"
+      item is "owned-workspace-cpu.ld"
+      item is "owned-workspace.ld"
+      item is "readme.md"
+      item is "src"
+      item is "workspace.ld"
+    end array
+    command is an array
+      item is "../../djinn"
+      item is "run"
+      item is "--"
+      item is "workspace-image"
+    end array
+    test is an array
+      item is "../../djinn"
+      item is "run"
+      item is "--"
+      item is "workspace-smoke"
+    end array
+  end object
+end object

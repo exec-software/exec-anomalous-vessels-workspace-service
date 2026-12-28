@@ -1,0 +1,5 @@
+/.execute/djinn-void/
+/target/
+__pycache__/
+*.py[cod]
+*.nycrash

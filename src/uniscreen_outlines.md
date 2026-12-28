@@ -10,7 +10,7 @@ The importer checks the source bytes before opening the font.
 
 ## Reproduce the table offline
 
-The [FontTools importer](../../../scripts/uniscreen-outlines.py) reads a
+The [FontTools importer](https://github.com/exec-software/exec-anomalous/blob/bf6f6efb24af3ba1030d6426e3b54ba278bbeab0/scripts/uniscreen-outlines.py) reads a
 local TrueType file and the license notice below. These steps were tested
 with Python 3.12.3 and FontTools 4.63.0. The guest and regular OS build
 use only the generated table. From the repository root, run the in-memory
@@ -27,7 +27,7 @@ importer refuses to overwrite existing files.
 ```sh
 mkdir -p build
 python3 -B scripts/uniscreen-outlines.py "$font" --output build/uniscreen_outlines.rs
-cmp build/uniscreen_outlines.rs vessels/anomalous-workspace-service/src/uniscreen_outlines.rs
+cmp build/uniscreen_outlines.rs vessels/workspace-service/src/uniscreen_outlines.rs
 ```
 
 The table SHA-256 is

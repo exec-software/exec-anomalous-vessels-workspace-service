@@ -22,7 +22,7 @@ native_remote = ["owned_admission", "anomalous-desktop-workspace/native_editor_r
 [dependencies]
 anomalous-window-surface.workspace = true
 anomalous-abi.workspace = true
-anomalous-desktop-workspace = { path = "../../crates/anomalous-desktop-workspace" }
-anomalous-desktop-compositor = { path = "../../crates/anomalous-desktop-compositor" }
-anomalous-editor-contract = { path = "../../crates/anomalous-editor-contract", optional = true, features = ["remote_editor"] }
-anomalous-document-protocol = { path = "../../crates/anomalous-document-protocol", optional = true, features = ["remote_workspace"] }
+anomalous-desktop-workspace = { path = "../../crates/desktop-workspace" }
+anomalous-desktop-compositor = { path = "../../crates/desktop-compositor" }
+anomalous-editor-contract = { path = "../../crates/editor-contract", optional = true, features = ["remote_editor"] }
+anomalous-document-protocol = { path = "../../crates/document-protocol", optional = true, features = ["remote_workspace"] }
