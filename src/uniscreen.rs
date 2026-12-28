@@ -1,6 +1,7 @@
 //! Device edge for the opt-in freestanding Ny/Matrix workspace owner.
 //! Ny owns the desktop. The only outward operations here are the existing
-//! copied physical input, idle, full-width RGB8 rows and orderly exit rites.
+//! copied physical input, idle, display update and orderly exit rites.
+//! The optional queue profile also negotiates a private scene body.
 
 use super::{frame_height, frame_width, rite_bridge, rite_physical_input_v1};
 use anomalous_workspace_service::keyboard_state;
@@ -31,6 +32,8 @@ struct transport {
     pointer: pointer,
     pending: Option<rite_physical_input_v1>,
     display_words: [u64; 6],
+    #[cfg(feature = "uniscreen_queue")]
+    queue: raster::scene_queue,
     commands: &'static mut [primitive; raster::capacity],
     layers: raster::composition,
     count: usize,
@@ -70,6 +73,8 @@ extern "C" fn anomalous_workspace_service_run(
         // The entry stub passes through six scalar registers unchanged.
         // Their interpretation belongs to the Ny presenter.
         display_words: [word0, word1, word2, word3, word4, word5],
+        #[cfg(feature = "uniscreen_queue")]
+        queue: raster::scene_queue::new(word4),
         // SAFETY: The workspace enters exactly once in a fresh address space.
         // Only this session borrows the list until the task is withdrawn.
         commands: unsafe { &mut *list },
@@ -148,6 +153,8 @@ extern "C" fn exec_anomalous_vessel_workspace_display_word(index: i64) -> i64 {
         match index {
             0..=5 => i64::from(session.display_words[index as usize] as u32),
             6..=9 => (session.display_words[index as usize - 6] >> 32) as i64,
+            #[cfg(feature = "uniscreen_queue")]
+            12 => session.queue.provider(),
             _ => 0,
         }
     })
@@ -227,6 +234,20 @@ extern "C" fn exec_anomalous_vessel_workspace_blur() -> i64 {
 #[unsafe(no_mangle)]
 extern "C" fn exec_anomalous_vessel_workspace_present() -> i64 {
     with_transport(|session| {
+        #[cfg(feature = "uniscreen_queue")]
+        if session
+            .queue
+            .present(
+                &session.layers,
+                &session.commands[..session.count],
+                |bytes| session.bridge.scene_chunk(bytes),
+            )
+            .unwrap_or_else(|_| withdraw())
+        {
+            return session.complete_frame();
+        }
+
+        // A denial retires the queue before replay of this same list.
         session
             .layers
             .rows(&session.commands[..session.count], |row, pixels| {
@@ -234,10 +255,7 @@ extern "C" fn exec_anomalous_vessel_workspace_present() -> i64 {
                     withdraw();
                 }
             });
-        // The last checked reply acknowledges the full frame and readback.
-        session.count = 0;
-        session.layers = raster::composition::new();
-        0
+        session.complete_frame()
     })
 }
 
@@ -271,7 +289,41 @@ extern "C" fn exec_anomalous_vessel_workspace_input(wakes: i64) -> i64 {
     with_transport(|session| session.input(wakes).unwrap_or_else(|_| withdraw()))
 }
 
+#[cfg(feature = "uniscreen_queue")]
+impl rite_bridge {
+    fn scene_chunk(&mut self, bytes: &[u8]) -> Result<bool, ()> {
+        use super::{
+            payload_offset, rite_operation, rite_payload_kind, rite_rights, rite_status,
+            write_bytes,
+        };
+
+        write_bytes(payload_offset, bytes);
+        let reply = self.call(
+            rite_operation::display_update,
+            rite_payload_kind::display_patch,
+            rite_rights::display_update,
+            bytes.len() as u32,
+        )?;
+        // call already checked the reply header, sequence and trace.
+        if reply.status == rite_status::denied
+            && reply.payload_kind == rite_payload_kind::none
+            && reply.payload_size == 0
+        {
+            return Ok(false);
+        }
+        Self::empty_ok(reply)?;
+        Ok(true)
+    }
+}
+
 impl transport {
+    // The last checked reply acknowledges the full frame and readback.
+    fn complete_frame(&mut self) -> i64 {
+        self.count = 0;
+        self.layers = raster::composition::new();
+        0
+    }
+
     fn input(&mut self, wakes: i64) -> Result<i64, ()> {
         let mut remaining = wakes;
         loop {

@@ -15,6 +15,7 @@ bench = false
 [features]
 default = []
 uniscreen = []
+uniscreen_queue = ["uniscreen"]
 owned_admission = []
 owned_cpu_probe = ["owned_admission"]
 native_remote = ["owned_admission", "anomalous-desktop-workspace/native_editor_remote", "anomalous-desktop-compositor/native_editor_remote", "dep:anomalous-editor-contract", "dep:anomalous-document-protocol"]

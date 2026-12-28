@@ -1,0 +1,426 @@
+// Copyright (C) MMVIII - MMXXVI Execute Software.  All rights reserved.
+// SPDX-License-Identifier: MIT
+
+//! The queue carries layers and canonical primitives only. It contains no
+//! native layouts, references, generated shader code or hardware addresses.
+
+use super::{capacity, composition, layer, primitive};
+
+const record_size: usize = 12;
+
+impl layer {
+    fn record(self) -> [u8; record_size] {
+        let mut bytes = [0; record_size];
+        for (slot, field) in bytes.chunks_exact_mut(2).zip([
+            self.first,
+            self.left,
+            self.top,
+            // Negative spans have empty coverage in the row renderer.
+            self.right.max(self.left),
+            self.bottom.max(self.top),
+        ]) {
+            slot.copy_from_slice(&field.to_le_bytes());
+        }
+        bytes[10] = self.opacity;
+        bytes
+    }
+}
+
+impl primitive {
+    fn record(self) -> [u8; record_size] {
+        let mut bytes = [0; record_size];
+        for (slot, field) in bytes
+            .chunks_exact_mut(2)
+            .zip([self.x, self.y, self.end, self.bottom])
+        {
+            slot.copy_from_slice(&field.to_le_bytes());
+        }
+        bytes[8..11].copy_from_slice(&self.colour);
+        bytes[11] = self.tag;
+        bytes
+    }
+}
+
+#[cfg(any(feature = "uniscreen_queue", test))]
+pub(crate) struct scene_queue(u32);
+
+#[cfg(any(feature = "uniscreen_queue", test))]
+impl scene_queue {
+    pub(crate) fn new(word4: u64) -> Self {
+        match (word4 >> 32) as u32 {
+            value @ (3 | 4) => Self(value),
+            _ => Self(0),
+        }
+    }
+
+    pub(crate) fn provider(&self) -> i64 {
+        i64::from(self.0)
+    }
+
+    // Return true only after every chunk has been acknowledged. Keep the
+    // borrowed list untouched for immediate CPU replay on an explicit denial.
+    #[inline(never)]
+    pub(crate) fn present(
+        &mut self,
+        scene: &composition,
+        ops: &[primitive],
+        mut submit: impl FnMut(&[u8]) -> Result<bool, ()>,
+    ) -> Result<bool, ()> {
+        if self.0 == 0 || ops.is_empty() {
+            return Ok(false);
+        }
+        let layers = &scene.groups[1..scene.count];
+        if ops.len() > capacity
+            || layers
+                .last()
+                .is_some_and(|g| usize::from(g.first) > ops.len())
+        {
+            return Err(());
+        }
+        const header: usize = 40;
+        const per_chunk: usize = 334;
+        // A 40-byte call prefix and 4,048-byte body fit one mailbox page.
+        let mut bytes = [0; header + per_chunk * record_size];
+        bytes[..2].copy_from_slice(&(header as u16).to_le_bytes());
+        bytes[2..4].copy_from_slice(&2_u16.to_le_bytes());
+        bytes[4..8].copy_from_slice(b"VRQ1");
+        bytes[8..12].copy_from_slice(&(ops.len() as u32).to_le_bytes());
+        bytes[12..16].copy_from_slice(&(layers.len() as u32).to_le_bytes());
+        let blur = if scene.blur < scene.count {
+            scene.blur
+        } else {
+            0
+        };
+        bytes[16..20].copy_from_slice(&(blur as u32).to_le_bytes());
+        let total = layers.len() + ops.len();
+        let mut offset = 0;
+        while offset < total {
+            let count = (total - offset).min(per_chunk);
+            bytes[20..24].copy_from_slice(&(offset as u32).to_le_bytes());
+            bytes[24..28].copy_from_slice(&(count as u32).to_le_bytes());
+            let size = header + count * record_size;
+            for (index, dst) in (offset..).zip(bytes[header..size].chunks_exact_mut(record_size)) {
+                let record = if index < layers.len() {
+                    layers[index].record()
+                } else {
+                    ops[index - layers.len()].record()
+                };
+                dst.copy_from_slice(&record);
+            }
+            if !submit(&bytes[..size])? {
+                self.0 = 0;
+                return Ok(false);
+            }
+            offset += count;
+        }
+        Ok(true)
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod host {
+    use super::super::{height, layer_capacity, line, radial, rect, round, vignette, width};
+    use super::{capacity, composition, primitive, record_size};
+
+    fn word(bytes: &[u8], offset: usize) -> u16 {
+        u16::from_le_bytes([bytes[offset], bytes[offset + 1]])
+    }
+
+    impl composition {
+        /// Reconstruct one host-owned scene after transport framing. Rebuild
+        /// every field with the scalar renderer's constructors and reject
+        /// noncanonical encodings, including truncation and trailing records.
+        pub fn decode_scene(
+            ops: usize,
+            layers: usize,
+            blur: usize,
+            records: &[u8],
+        ) -> Option<(Self, Vec<primitive>)> {
+            if ops == 0
+                || ops > capacity
+                || layers > layer_capacity
+                || blur > layers
+                || records.len() != (ops + layers) * record_size
+            {
+                return None;
+            }
+            let mut scene = Self::new();
+            let (groups, commands) = records.split_at(layers * record_size);
+            for (i, bytes) in groups.chunks_exact(record_size).enumerate() {
+                let first = usize::from(word(bytes, 0));
+                let [l, t, r, b] = [2, 4, 6, 8].map(|at| i64::from(word(bytes, at)));
+                if first > ops
+                    || l > r
+                    || t > b
+                    || (blur == i + 1 && !scene.blur_before_next_group())
+                    || !scene.begin(first, l, t, r - l, b - t, i64::from(bytes[10]))
+                    || scene.groups[i + 1].record() != bytes
+                {
+                    return None;
+                }
+            }
+            let mut list = Vec::with_capacity(ops);
+            for bytes in commands.chunks_exact(record_size) {
+                let op = primitive::decode_record(bytes)?;
+                if op.record() != bytes {
+                    return None;
+                }
+                list.push(op);
+            }
+            Some((scene, list))
+        }
+    }
+
+    // Cropping preserves one radius outside the viewport. For a sliver
+    // narrower than a diameter, restore just enough of the hidden side for
+    // the constructor to reproduce the original circle centre and clip.
+    fn recover_axis(start: i64, end: i64, limit: usize, radius: i64) -> (i64, i64) {
+        let length = end - start;
+        if length < 2 * radius {
+            if start == -radius {
+                return (end - 2 * radius, 2 * radius);
+            }
+            if end == limit as i64 + radius {
+                return (start, 2 * radius);
+            }
+        }
+        (start, length)
+    }
+
+    impl primitive {
+        fn decode_record(bytes: &[u8]) -> Option<Self> {
+            let [x, y, end, bottom] = [0, 2, 4, 6].map(|at| i64::from(word(bytes, at) as i16));
+            let rgb = i64::from(u32::from_be_bytes([0, bytes[8], bytes[9], bytes[10]]));
+            Some(match bytes[11] {
+                rect => Self::rectangle(x, y, end - x, bottom - y, rgb),
+                line => Self::stroke(x, y, end, bottom, rgb),
+                radial => Self::gradient(
+                    x,
+                    y,
+                    (end & 4095) + 1,
+                    (bottom & 4095) + 1,
+                    rgb,
+                    ((end >> 12) & 15) | ((bottom >> 8) & 240),
+                ),
+                vignette => Self::edge_wash(rgb, end, bottom),
+                byte @ 32..=126 => Self::character(x, y, end, rgb, i64::from(byte)),
+                tag @ 129..=255 => {
+                    let radius = i64::from(tag - round);
+                    let (x, w) = recover_axis(x, end, width, radius);
+                    let (y, h) = recover_axis(y, bottom, height, radius);
+                    Self::rounded(x, y, w, h, radius, rgb)
+                }
+                _ => return None,
+            })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::scene_queue;
+    use super::{capacity, composition, primitive, record_size};
+
+    fn chunks(scene: &composition, ops: &[primitive]) -> Vec<Vec<u8>> {
+        let mut packets = Vec::new();
+        let mut queue = scene_queue::new(3 << 32);
+        assert_eq!(
+            queue.present(scene, ops, |body| {
+                packets.push(body.to_vec());
+                Ok(true)
+            }),
+            Ok(true)
+        );
+        packets
+    }
+
+    #[test]
+    fn scene_header_and_records_have_one_wire_order() {
+        let mut scene = composition::new();
+        assert!(scene.blur_before_next_group());
+        assert!(scene.begin(0, 18, 52, 256, 512, 71));
+        let packets = chunks(&scene, &[primitive::stroke(-3, 6, 8, 300, 0xabcdef)]);
+        assert_eq!(packets.len(), 1);
+        assert_eq!(
+            packets[0],
+            [
+                40, 0, 2, 0, b'V', b'R', b'Q', b'1', 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0,
+                0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 18, 0, 52, 0, 18, 1, 52,
+                2, 71, 0, 253, 255, 6, 0, 8, 0, 44, 1, 171, 205, 239, 1,
+            ]
+        );
+    }
+
+    #[test]
+    fn queue_negotiation_and_denial_preserve_the_pending_scene() {
+        let scene = composition::new();
+        let list = [primitive::rectangle(0, 0, 100, 100, 0xc4d2e3); 335];
+        for code in [0_u64, 1, 2, 5, u64::from(u32::MAX)] {
+            let mut queue = scene_queue::new((code << 32) | 3);
+            assert_eq!(queue.provider(), 0);
+            assert_eq!(queue.present(&scene, &list, |_| panic!()), Ok(false));
+        }
+        for code in [3, 4] {
+            let mut queue = scene_queue::new((code << 32) | 0x8d01103c);
+            assert_eq!(queue.present(&scene, &[], |_| panic!()), Ok(false));
+            assert_eq!(queue.provider(), code as i64);
+            let mut calls = 0;
+            assert_eq!(
+                queue.present(&scene, &list, |_| {
+                    calls += 1;
+                    Ok(calls == 1)
+                }),
+                Ok(false)
+            );
+            assert_eq!(calls, 2);
+            assert_eq!(queue.provider(), 0);
+            assert_eq!(queue.present(&scene, &list, |_| panic!()), Ok(false));
+            let mut row = [0u8; 3072];
+            scene.paint(1, &list, &mut row);
+            assert_eq!(&row[..3], &[0xc4, 0xd2, 0xe3]);
+        }
+    }
+
+    #[test]
+    fn transport_errors_and_bad_local_lengths_never_signal_cpu_retry() {
+        let mut queue = scene_queue::new(3 << 32);
+        let mut scene = composition::new();
+        assert_eq!(
+            queue.present(&scene, &[primitive::empty], |_| Err(())),
+            Err(())
+        );
+        assert_eq!(
+            queue.present(&scene, &[primitive::empty; capacity + 1], |_| panic!()),
+            Err(())
+        );
+        assert!(scene.begin(2, 0, 0, 1, 1, 255));
+        assert_eq!(
+            queue.present(&scene, &[primitive::empty], |_| panic!()),
+            Err(())
+        );
+    }
+
+    #[test]
+    fn queue_chunk_limits_and_blur_after_last_group() {
+        let mut scene = composition::new();
+        let list: Vec<_> = (0..capacity)
+            .map(|i| primitive::rectangle(0, 0, 1, 1, i as i64))
+            .collect();
+        assert!(scene.blur_before_next_group());
+        for n in [333, 334, 335, capacity] {
+            let packets = chunks(&scene, &list[..n]);
+            assert_eq!(packets.len(), n.div_ceil(334));
+            for (i, bytes) in packets.iter().enumerate() {
+                let count = (n - i * 334).min(334);
+                assert_eq!(bytes.len(), 40 + count * record_size);
+                assert_eq!(&bytes[16..20], &[0; 4]);
+                assert_eq!(&bytes[20..24], &((i * 334) as u32).to_le_bytes());
+                assert_eq!(&bytes[24..28], &(count as u32).to_le_bytes());
+                assert_eq!(&bytes[28..40], &[0; 12]);
+                assert_eq!(&bytes[40..52], &list[i * 334].record());
+            }
+        }
+        for i in 0..24 {
+            assert!(scene.begin(i, 0, 0, 10, 10, 255));
+        }
+        let packets = chunks(&scene, &list);
+        assert_eq!(packets.len(), 6);
+        assert_eq!(packets[5].len(), 40 + 146 * record_size);
+        #[cfg(target_os = "linux")]
+        {
+            let records: Vec<_> = packets
+                .iter()
+                .flat_map(|b| b[40..].iter().copied())
+                .collect();
+            let (copy, ops) = composition::decode_scene(capacity, 24, 1, &records).unwrap();
+            assert_eq!(packets, chunks(&copy, &ops));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn empty_negative_spans_keep_their_layer_position_without_inverted_bounds() {
+        let mut scene = composition::new();
+        let ops = [primitive::rectangle(0, 0, 100, 100, 0xff0000)];
+        assert!(scene.begin(0, 80, 80, -10, -20, 255));
+        let packets = chunks(&scene, &ops);
+        let (copy, list) = composition::decode_scene(1, 1, 0, &packets[0][40..]).unwrap();
+        assert_eq!(copy.groups[1].right, 80);
+        assert_eq!(copy.groups[1].bottom, 80);
+        let mut row = [255; 3072];
+        copy.paint(80, &list, &mut row);
+        assert_eq!(row, [0; 3072]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn host_reconstructs_cropped_corners_packed_lights_and_empty_foreground() {
+        let mut scene = composition::new();
+        let ops = [
+            primitive::empty,
+            primitive::rectangle(-23, -75, 1200, 970, 0xabbacb),
+            primitive::rounded(-199, -199, 200, 200, 100, 0xfa3222),
+            primitive::rounded(1023, 767, 900, 900, 127, 0x100),
+            primitive::stroke(1000, -32768, -10, 32767, 123456),
+            primitive::gradient(-3, 55, 4096, 1, 0x400, 255),
+            primitive::edge_wash(0xab0123, 255, 99),
+            primitive::character(973, 16, 96, 0x1100, 126),
+        ];
+        assert!(scene.begin(1, -10, -1, 800, 780, 88));
+        assert!(scene.begin(1, 50, 30, 1024, 900, 255));
+        assert!(scene.blur_before_next_group());
+        assert!(scene.begin(ops.len(), 0, 0, 0, 5, 0));
+        let packets = chunks(&scene, &ops);
+        let (copy, list) = composition::decode_scene(ops.len(), 3, 3, &packets[0][40..]).unwrap();
+        assert_eq!(chunks(&copy, &list), packets);
+        assert_eq!(copy.blur, 3);
+        assert_eq!(copy.count, 4);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn host_rejects_invalid_dimensions_order_and_noncanonical_records() {
+        let mut scene = composition::new();
+        assert!(scene.begin(1, 11, 3, 6, 7, 255));
+        assert!(scene.begin(1, 5, 7, 8, 9, 255));
+        let glyph = primitive::character(8, 10, 16, 0x554433, 65);
+        let body = chunks(&scene, &[glyph]).pop().unwrap();
+        let records = &body[40..];
+        assert!(composition::decode_scene(1, 2, 0, records).is_some());
+        for (ops, layers, blur) in [
+            (usize::MAX, 2, 0),
+            (1, usize::MAX, 0),
+            (1, 2, 3),
+            (1, 1, 0),
+            (0, 3, 0),
+        ] {
+            assert!(composition::decode_scene(ops, layers, blur, records).is_none());
+        }
+        assert!(composition::decode_scene(1, 2, 0, &records[..35]).is_none());
+        for (at, replacement) in [
+            (0, 2),
+            (6, 1),
+            (7, 4),
+            (9, 3),
+            (11, 1),
+            (12, 0),
+            (28, 7),
+            (28, 97),
+            (30, 0),
+            (35, 4),
+            (35, 31),
+            (35, 127),
+            (35, 128),
+        ] {
+            let mut broken = records.to_vec();
+            broken[at] = replacement;
+            assert!(
+                composition::decode_scene(1, 2, 0, &broken).is_none(),
+                "offset {at}"
+            );
+        }
+        let mut invalid = primitive::edge_wash(0xffccaa, 115, 45).record();
+        invalid[6] = 100;
+        assert!(composition::decode_scene(1, 0, 0, &invalid).is_none());
+    }
+}
