@@ -19,6 +19,8 @@ const _: () =
 unsafe extern "C" {
     fn nyrt_heap_init(base: *mut u8, size: u64);
     fn __ny_entry() -> i32;
+    #[cfg(feature = "uniscreen_queue")]
+    fn exec_anomalous_vesper_radeon_sdma_guest() -> i32;
     static anomalous_workspace_service_image_start: u8;
     static anomalous_workspace_service_image_payload_end: u8;
 }
@@ -87,6 +89,16 @@ extern "C" fn anomalous_workspace_service_run(
     // No Rust reference to either is used during it.
     let status = unsafe {
         nyrt_heap_init(region.0.as_mut_ptr(), region.0.len() as u64);
+        // This second inspected Ny entry uses the same runtime. Finish
+        // its context and close the packet sink before entering the desk.
+        #[cfg(feature = "uniscreen_queue")]
+        if word4 >> 32 == 5 {
+            let result = exec_anomalous_vesper_radeon_sdma_guest();
+            with_transport(|session| {
+                session.queue.sdma_seal(result);
+                0
+            });
+        }
         __ny_entry()
     };
     active.store(ptr::null_mut(), Ordering::Release);
@@ -106,6 +118,12 @@ fn with_transport(call: impl FnOnce(&mut transport) -> i64) -> i64 {
     let result = call(session);
     active.store(owner, Ordering::Release);
     result
+}
+
+#[cfg(feature = "uniscreen_queue")]
+#[unsafe(no_mangle)]
+extern "C" fn exec_anomalous_vesper_radeon_sdma_guest_emit(index: i64, value: i64) -> i64 {
+    with_transport(|session| session.queue.sdma_emit(index, value))
 }
 
 fn push(op: primitive) -> i64 {
