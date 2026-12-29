@@ -2,7 +2,7 @@ nildata 1
 object
   schema is "djinn.project.v1"
   name is "anomalous-vessels-workspace-service"
-  version is "v1-rc.3"
+  version is "v1-rc.4"
   build is an object
     driver is "project-unit"
     licenseFile is "license"

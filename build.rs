@@ -87,9 +87,15 @@ fn main() {
     println!("cargo:rustc-link-arg-bin=anomalous-workspace-service=-z");
     println!("cargo:rustc-link-arg-bin=anomalous-workspace-service=max-page-size=0x1000");
     if uniscreen {
-        // xtask supplies the freshly inspected Ny object followed by the
-        // pinned freestanding runtime. Keep both off all other link lines.
-        for key in ["ANOMALOUS_UNISCREEN_OBJECT", "ANOMALOUS_UNISCREEN_RUNTIME"] {
+        // The queue links a separate, inspected Ny entry. Resolve both
+        // objects against the same pinned freestanding archive, last.
+        let sdma = env::var_os("CARGO_FEATURE_UNISCREEN_QUEUE")
+            .is_some()
+            .then_some("ANOMALOUS_UNISCREEN_SDMA_OBJECT");
+        for key in std::iter::once("ANOMALOUS_UNISCREEN_OBJECT")
+            .chain(sdma)
+            .chain(["ANOMALOUS_UNISCREEN_RUNTIME"])
+        {
             println!("cargo:rerun-if-env-changed={key}");
             let input = PathBuf::from(env::var_os(key).expect("use cargo xtask uniscreen-image"));
             assert!(input.is_absolute() && input.is_file(), "missing {key}");

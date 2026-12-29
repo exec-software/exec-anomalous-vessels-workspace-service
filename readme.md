@@ -14,6 +14,12 @@ Ny can read the active provider at `exec_anomalous_vessel_workspace_display_word
 Values 3 and 4 identify hosted Radeon and the Mesa reference respectively.
 Zero means CPU rows. The guest remains on CPU when the kernel has no provider.
 
+On the reference 8060S, the optional [SDMA profile](docs/adr/0003-select-logical-copy-slots.md)
+prepares two logical copy packets in the guest. It requests one readback
+per scene and still reports hosted Radeon to the desktop. Linux owns the
+physical mappings and submission. A refusal retires the queue and the
+service renders the pending scene locally.
+
 The [queue contract](docs/adr/0002-stream-uniscreen-scenes.md) covers the
 record order and the response to a provider denial. Linux hosts can call
 `composition::decode_scene(ops, layers, blur, records)` after checking and
@@ -51,6 +57,13 @@ following commands from the mounted directory.
 ../../djinn run -- workspace-image
 ../../djinn run -- workspace-smoke
 ../../djinn run -- uniscreen-render-smoke
+```
+
+On a supported Radeon development host, exercise guest copy selection and
+recovery in the matching QEMU image.
+
+```sh
+../../djinn run -- uniscreen-sdma-smoke
 ```
 
 ## Package the source
