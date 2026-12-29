@@ -92,7 +92,7 @@ extern "C" fn anomalous_workspace_service_run(
         // This second inspected Ny entry uses the same runtime. Finish
         // its context and close the packet sink before entering the desk.
         #[cfg(feature = "uniscreen_queue")]
-        if word4 >> 32 == 5 {
+        if matches!(word4 >> 32, 5 | 6) {
             let result = exec_anomalous_vesper_radeon_sdma_guest();
             with_transport(|session| {
                 session.queue.sdma_seal(result);
@@ -118,6 +118,12 @@ fn with_transport(call: impl FnOnce(&mut transport) -> i64) -> i64 {
     let result = call(session);
     active.store(owner, Ordering::Release);
     result
+}
+
+#[cfg(feature = "uniscreen_queue")]
+#[unsafe(no_mangle)]
+extern "C" fn exec_anomalous_vesper_radeon_sdma_guest_mode() -> i64 {
+    with_transport(|session| session.queue.sdma_mode())
 }
 
 #[cfg(feature = "uniscreen_queue")]

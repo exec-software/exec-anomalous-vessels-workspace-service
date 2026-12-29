@@ -1,8 +1,9 @@
 // Copyright (C) MMVIII - MMXXVI Execute Software.  All rights reserved.
 // SPDX-License-Identifier: MIT
 
-//! The queue carries layers, canonical primitives and an optional logical
-//! copy packet. It contains no references, shader code or hardware addresses.
+//! The queue carries layers, canonical primitives and an optional SDMA
+//! request. SDM2 includes GPU virtual ranges. The workspace has no device
+//! mapping, host pointer or authority to submit commands directly.
 
 use super::{capacity, composition, layer, primitive};
 
@@ -48,7 +49,7 @@ pub(crate) struct scene_queue {
     // can use this generation, regardless of how many chunks it needs.
     next: u32,
     received: usize,
-    packets: [[u32; 8]; 2],
+    packets: [u32; 40],
 }
 
 #[cfg(any(feature = "uniscreen_queue", test))]
@@ -58,28 +59,47 @@ impl scene_queue {
             mode: (word4 >> 32) as u32,
             next: 0,
             received: 0,
-            packets: [[0; 8]; 2],
+            packets: [0; 40],
+        }
+    }
+
+    fn words_per_slot(&self) -> usize {
+        match self.mode {
+            5 => 8,
+            6 => 20,
+            _ => 0,
+        }
+    }
+
+    pub(crate) fn sdma_mode(&self) -> i64 {
+        if self.next == 0 && self.words_per_slot() != 0 {
+            i64::from(self.mode)
+        } else {
+            0
         }
     }
 
     pub(crate) fn sdma_emit(&mut self, index: i64, value: i64) -> i64 {
-        if self.mode != 5 || self.next != 0 {
+        if self.sdma_mode() == 0 {
             return 0;
         }
         // Poison an incomplete stream permanently, even if the producer
         // ignores refusal and tries to repeat a word or report success.
-        if self.received >= 16 || index != self.received as i64 || u32::try_from(value).is_err() {
+        if self.received >= 2 * self.words_per_slot()
+            || index != self.received as i64
+            || u32::try_from(value).is_err()
+        {
             self.mode = 0;
             return 0;
         }
-        self.packets[self.received / 8][self.received % 8] = value as u32;
+        self.packets[self.received] = value as u32;
         self.received += 1;
         1
     }
 
     pub(crate) fn sdma_seal(&mut self, result: i32) {
-        if self.mode == 5 && self.next == 0 {
-            if result == 0 && self.received == 16 {
+        if self.sdma_mode() != 0 {
+            if result == 0 && self.received == 2 * self.words_per_slot() {
                 self.next = 1;
             } else {
                 self.mode = 0;
@@ -90,7 +110,7 @@ impl scene_queue {
     pub(crate) fn provider(&self) -> i64 {
         match self.mode {
             3 | 4 => i64::from(self.mode),
-            5 if self.next != 0 => 3,
+            5 | 6 if self.next != 0 => 3,
             _ => 0,
         }
     }
@@ -115,25 +135,27 @@ impl scene_queue {
         {
             return Err(());
         }
-        // Both profiles fit one mailbox page including its call prefix.
+        // Leave the last four header bytes zero. Both SDMA extensions
+        // (36 and 84 bytes) preserve the display rite's RGB triple rule.
         let mut bytes = [0; 4048];
-        let (header, per_chunk): (usize, usize) = if self.mode == 5 {
+        let words = self.words_per_slot();
+        let header = if words != 0 {
             let slot = (self.next - 1) & 1;
             bytes[28..32].copy_from_slice(&self.next.to_le_bytes());
             bytes[32..36].copy_from_slice(&slot.to_le_bytes());
-            bytes[36..40].copy_from_slice(b"SDM1");
-            for (dst, word) in bytes[40..72]
+            bytes[36..40].copy_from_slice(if self.mode == 5 { b"SDM1" } else { b"SDM2" });
+            let start = slot as usize * words;
+            for (dst, word) in bytes[40..40 + words * 4]
                 .chunks_exact_mut(4)
-                .zip(self.packets[slot as usize])
+                .zip(&self.packets[start..start + words])
             {
                 dst.copy_from_slice(&word.to_le_bytes());
             }
-            // Rite checks the suffix after byte 40 in three-byte units.
-            // Keep the extension 36 bytes so the existing gate admits it.
-            (76, 331)
+            44 + words * 4
         } else {
-            (40, 334)
+            40
         };
+        let per_chunk = (bytes.len() - header) / record_size;
         bytes[..2].copy_from_slice(&(header as u16).to_le_bytes());
         bytes[2..4].copy_from_slice(&2_u16.to_le_bytes());
         bytes[4..8].copy_from_slice(b"VRQ1");
@@ -166,7 +188,7 @@ impl scene_queue {
             }
             offset += count;
         }
-        if self.mode == 5 {
+        if words != 0 {
             if let Some(next) = self.next.checked_add(1) {
                 self.next = next;
             } else {
@@ -308,10 +330,46 @@ mod tests {
         ]
     }
 
-    fn sdma_pending() -> scene_queue {
-        let mut queue = scene_queue::new((5 << 32) | 0x8d01103c);
-        for (i, word) in [0, 1].into_iter().flat_map(sdma_words).enumerate() {
-            assert_eq!(queue.sdma_emit(i as i64, i64::from(word)), 1);
+    fn sdma_virtual_words(slot: u32) -> [u32; 20] {
+        let destination = [0x302000, 0x603000][slot as usize];
+        let commands = [0x904000, 0x906000][slot as usize];
+        [
+            1,
+            0x2fffff,
+            0,
+            0x1000,
+            2,
+            destination,
+            2,
+            0,
+            0x1000,
+            2,
+            0x300000,
+            1,
+            destination,
+            2,
+            0x300000,
+            2,
+            commands,
+            2,
+            4096,
+            1,
+        ]
+    }
+
+    fn pending(mode: u64) -> scene_queue {
+        let mut queue = scene_queue::new((mode << 32) | 0x8d01103c);
+        assert_eq!(queue.sdma_mode(), mode as i64);
+        for slot in [0, 1] {
+            let words = match mode {
+                5 => sdma_words(slot).to_vec(),
+                6 => sdma_virtual_words(slot).to_vec(),
+                _ => panic!(),
+            };
+            let start = slot as usize * words.len();
+            for (i, word) in words.into_iter().enumerate() {
+                assert_eq!(queue.sdma_emit((start + i) as i64, i64::from(word)), 1);
+            }
         }
         assert_eq!(queue.provider(), 0);
         queue
@@ -319,8 +377,9 @@ mod tests {
 
     #[test]
     fn sdma_accepts_only_a_complete_ordered_entry() {
-        for mode in [0, 3, 4, 6] {
+        for mode in [0, 3, 4, 7] {
             let mut queue = scene_queue::new(mode << 32);
+            assert_eq!(queue.sdma_mode(), 0);
             assert_eq!(queue.sdma_emit(0, 1), 0);
             queue.sdma_seal(0);
             assert_eq!(
@@ -332,75 +391,119 @@ mod tests {
                 }
             );
         }
+        for (mode, length) in [(5, 16), (6, 40)] {
+            check_sdma_stream(mode, length);
+        }
+    }
+
+    fn check_sdma_stream(mode: u64, length: i64) {
         for (index, word) in [(-1, 0), (1, 0), (0, -1), (0, 1 << 32)] {
-            let mut queue = scene_queue::new(5 << 32);
+            let mut queue = scene_queue::new(mode << 32);
+            assert_eq!(queue.sdma_mode(), mode as i64);
             assert_eq!(queue.sdma_emit(index, word), 0);
             assert_eq!(queue.sdma_emit(0, 1), 0);
             queue.sdma_seal(0);
             assert_eq!(queue.provider(), 0);
         }
-        for length in 0..16 {
-            let mut queue = scene_queue::new(5 << 32);
-            for i in 0..length {
+        for partial in 0..length {
+            let mut queue = scene_queue::new(mode << 32);
+            assert_eq!(queue.sdma_mode(), mode as i64);
+            for i in 0..partial {
                 assert_eq!(queue.sdma_emit(i, 1), 1);
             }
             queue.sdma_seal(0);
             assert_eq!(queue.provider(), 0);
-            assert_eq!(queue.sdma_emit(length, 1), 0);
+            assert_eq!(queue.sdma_mode(), 0);
+            assert_eq!(queue.sdma_emit(partial, 1), 0);
         }
-        let mut queue = sdma_pending();
+        let mut queue = pending(mode);
         queue.sdma_seal(1);
         queue.sdma_seal(0);
         assert_eq!(queue.provider(), 0);
-        let mut queue = sdma_pending();
-        assert_eq!(queue.sdma_emit(16, 0), 0);
+        let mut queue = pending(mode);
+        assert_eq!(queue.sdma_emit(length, 0), 0);
         queue.sdma_seal(0);
         assert_eq!(queue.provider(), 0);
     }
 
     #[test]
     fn sdma_repeats_the_packet_and_rotates_only_on_complete_frames() {
-        let mut queue = sdma_pending();
+        check_sdma_chunks(5, 76, 331, b"SDM1", sdma_words);
+    }
+
+    #[test]
+    fn sdma_virtual_chunks_bind_the_selected_packet_and_all_three_descriptors() {
+        check_sdma_chunks(6, 124, 327, b"SDM2", sdma_virtual_words);
+    }
+
+    fn check_sdma_chunks<const N: usize>(
+        mode: u64,
+        header: usize,
+        limit: usize,
+        tag: &[u8; 4],
+        expected: fn(u32) -> [u32; N],
+    ) {
+        let mut queue = pending(mode);
         queue.sdma_seal(0);
+        assert_eq!(queue.sdma_mode(), 0);
         assert_eq!(queue.provider(), 3);
         assert_eq!(queue.sdma_emit(0, 2), 0);
-        let scene = composition::new();
+        let mut scene = composition::new();
         let ops = [primitive::rectangle(0, 0, 4, 4, 0xaabbcc); capacity];
         assert_eq!(queue.present(&scene, &[], |_| panic!()), Ok(false));
-        for (sequence, n) in (1_u32..).zip([331, 332, capacity, 1]) {
+        for (sequence, n) in (1_u32..).zip([limit, limit + 1, capacity, 1, capacity]) {
+            if sequence == 5 {
+                for i in 0..24 {
+                    assert!(scene.begin(i, 0, 0, 10, 10, 255));
+                }
+            }
+            let total = n + scene.count - 1;
             let slot = (sequence - 1) & 1;
             let mut offset = 0;
             assert_eq!(
                 queue.present(&scene, &ops[..n], |bytes| {
-                    let count = (n - offset).min(331);
-                    assert_eq!(bytes.len(), 76 + count * record_size);
+                    let count = (total - offset).min(limit);
+                    assert_eq!(bytes.len(), header + count * record_size);
                     assert_eq!((bytes.len() - 40) % 3, 0);
                     assert!(bytes.len() <= 4056);
-                    assert_eq!(&bytes[..8], b"\x4c\0\x02\0VRQ1");
+                    assert_eq!(&bytes[..2], &(header as u16).to_le_bytes());
+                    assert_eq!(&bytes[2..8], b"\x02\0VRQ1");
                     assert_eq!(&bytes[20..24], &(offset as u32).to_le_bytes());
                     assert_eq!(&bytes[24..28], &(count as u32).to_le_bytes());
                     assert_eq!(&bytes[28..32], &sequence.to_le_bytes());
                     assert_eq!(&bytes[32..36], &slot.to_le_bytes());
-                    assert_eq!(&bytes[36..40], b"SDM1");
-                    for (word, expected) in bytes[40..72].chunks_exact(4).zip(sdma_words(slot)) {
-                        assert_eq!(word, expected.to_le_bytes());
+                    assert_eq!(&bytes[36..40], tag);
+                    assert_eq!(40 + N * 4, header - 4);
+                    for (word, value) in bytes[40..header - 4].chunks_exact(4).zip(expected(slot)) {
+                        assert_eq!(word, value.to_le_bytes());
                     }
-                    assert_eq!(&bytes[72..76], &[0; 4]);
-                    assert_eq!(&bytes[76..88], &ops[offset].record());
+                    assert_eq!(&bytes[header - 4..header], &[0; 4]);
+                    let first = if offset < scene.count - 1 {
+                        scene.groups[offset + 1].record()
+                    } else {
+                        ops[offset - (scene.count - 1)].record()
+                    };
+                    assert_eq!(&bytes[header..header + record_size], &first);
                     offset += count;
                     Ok(true)
                 }),
                 Ok(true)
             );
-            assert_eq!(offset, n);
+            assert_eq!(offset, total);
         }
     }
 
     #[test]
     fn sdma_refusal_and_generation_exhaustion_are_terminal() {
+        for mode in [5, 6] {
+            check_sdma_retirement(mode);
+        }
+    }
+
+    fn check_sdma_retirement(mode: u64) {
         let scene = composition::new();
         let ops = [primitive::rectangle(0, 0, 1, 1, 0xaabbcc); 332];
-        let mut queue = sdma_pending();
+        let mut queue = pending(mode);
         queue.sdma_seal(0);
         let mut calls = 0;
         assert_eq!(
@@ -414,7 +517,7 @@ mod tests {
         assert_eq!(queue.next, 1);
         assert_eq!(queue.provider(), 0);
         assert_eq!(queue.present(&scene, &ops, |_| panic!()), Ok(false));
-        let mut queue = sdma_pending();
+        let mut queue = pending(mode);
         queue.sdma_seal(0);
         queue.next = u32::MAX;
         assert_eq!(
@@ -449,7 +552,7 @@ mod tests {
     fn queue_negotiation_and_denial_preserve_the_pending_scene() {
         let scene = composition::new();
         let list = [primitive::rectangle(0, 0, 100, 100, 0xc4d2e3); 335];
-        for code in [0_u64, 1, 2, 5, u64::from(u32::MAX)] {
+        for code in [0_u64, 1, 2, 5, 6, u64::from(u32::MAX)] {
             let mut queue = scene_queue::new((code << 32) | 3);
             assert_eq!(queue.provider(), 0);
             assert_eq!(queue.present(&scene, &list, |_| panic!()), Ok(false));
