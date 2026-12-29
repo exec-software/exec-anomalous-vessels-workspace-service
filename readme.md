@@ -14,11 +14,12 @@ Ny can read the active provider at `exec_anomalous_vessel_workspace_display_word
 Values 3 and 4 identify hosted Radeon and the Mesa reference respectively.
 Zero means CPU rows. The guest remains on CPU when the kernel has no provider.
 
-On the reference 8060S, the optional [SDMA profile](docs/adr/0003-select-logical-copy-slots.md)
-prepares two logical copy packets in the guest. It requests one readback
-per scene and still reports hosted Radeon to the desktop. Linux owns the
-physical mappings and submission. A refusal retires the queue and the
-service renders the pending scene locally.
+On the reference 8060S, the guest can select a [logical copy](docs/adr/0003-select-logical-copy-slots.md)
+or use [guest GPU virtual addresses](docs/adr/0004-carry-guest-gpu-virtual-ranges.md).
+The latter carries the selected packet and its three mapping descriptors
+on every scene chunk. Both profiles report hosted Radeon to the desktop.
+Linux owns the physical mappings and submission. A refusal retires the
+queue and the service renders the pending scene locally.
 
 The [queue contract](docs/adr/0002-stream-uniscreen-scenes.md) covers the
 record order and the response to a provider denial. Linux hosts can call
@@ -59,11 +60,15 @@ following commands from the mounted directory.
 ../../djinn run -- uniscreen-render-smoke
 ```
 
-On a supported Radeon development host, exercise guest copy selection and
-recovery in the matching QEMU image.
+Run `../../djinn run -- uniscreen-sdma-guest-smoke` in QEMU to check
+both guest copy formats without a physical GPU. On a supported Radeon
+development host, check both submission paths and launch the desktop
+with guest GPU virtual addressing.
 
 ```sh
 ../../djinn run -- uniscreen-sdma-smoke
+../../djinn run -- uniscreen-sdma-va-smoke
+../../djinn run -- uniscreen-sdma-va-run
 ```
 
 ## Package the source
