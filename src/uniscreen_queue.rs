@@ -128,7 +128,9 @@ impl scene_queue {
             {
                 dst.copy_from_slice(&word.to_le_bytes());
             }
-            (80, 330)
+            // Rite checks the suffix after byte 40 in three-byte units.
+            // Keep the extension 36 bytes so the existing gate admits it.
+            (76, 331)
         } else {
             (40, 334)
         };
@@ -365,14 +367,16 @@ mod tests {
         let scene = composition::new();
         let ops = [primitive::rectangle(0, 0, 4, 4, 0xaabbcc); capacity];
         assert_eq!(queue.present(&scene, &[], |_| panic!()), Ok(false));
-        for (sequence, n) in (1_u32..).zip([330, 331, capacity, 1]) {
+        for (sequence, n) in (1_u32..).zip([331, 332, capacity, 1]) {
             let slot = (sequence - 1) & 1;
             let mut offset = 0;
             assert_eq!(
                 queue.present(&scene, &ops[..n], |bytes| {
-                    let count = (n - offset).min(330);
-                    assert_eq!(bytes.len(), 80 + count * record_size);
-                    assert_eq!(&bytes[..8], b"\x50\0\x02\0VRQ1");
+                    let count = (n - offset).min(331);
+                    assert_eq!(bytes.len(), 76 + count * record_size);
+                    assert_eq!((bytes.len() - 40) % 3, 0);
+                    assert!(bytes.len() <= 4056);
+                    assert_eq!(&bytes[..8], b"\x4c\0\x02\0VRQ1");
                     assert_eq!(&bytes[20..24], &(offset as u32).to_le_bytes());
                     assert_eq!(&bytes[24..28], &(count as u32).to_le_bytes());
                     assert_eq!(&bytes[28..32], &sequence.to_le_bytes());
@@ -381,8 +385,8 @@ mod tests {
                     for (word, expected) in bytes[40..72].chunks_exact(4).zip(sdma_words(slot)) {
                         assert_eq!(word, expected.to_le_bytes());
                     }
-                    assert_eq!(&bytes[72..80], &[0; 8]);
-                    assert_eq!(&bytes[80..92], &ops[offset].record());
+                    assert_eq!(&bytes[72..76], &[0; 4]);
+                    assert_eq!(&bytes[76..88], &ops[offset].record());
                     offset += count;
                     Ok(true)
                 }),
@@ -395,7 +399,7 @@ mod tests {
     #[test]
     fn sdma_refusal_and_generation_exhaustion_are_terminal() {
         let scene = composition::new();
-        let ops = [primitive::rectangle(0, 0, 1, 1, 0xaabbcc); 331];
+        let ops = [primitive::rectangle(0, 0, 1, 1, 0xaabbcc); 332];
         let mut queue = sdma_pending();
         queue.sdma_seal(0);
         let mut calls = 0;

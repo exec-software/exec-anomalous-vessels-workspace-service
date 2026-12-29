@@ -27,8 +27,10 @@ bytes. Vesper Ny owns packet construction. Invalid order, an excess word,
 an out-of-range value, a short stream or a nonzero return leaves the desk
 on CPU. A sealed queue reports hosted Radeon (3) at display word 12.
 
-Use version 2 of the existing private display body. The size is 80 bytes
-and the record count is at most 330 per chunk. Fields through byte 27 keep
+Use version 2 of the existing private display body. The 76-byte header
+leaves room for 331 records. The existing Rite gate checks the suffix
+after byte 40 in three-byte units. A 36-byte extension and 12-byte
+records preserve that rule. Fields through byte 27 keep
 their prior meanings. Repeat the following little-endian extension on every
 chunk of the scene.
 
@@ -38,7 +40,7 @@ chunk of the scene.
 | 32–35 | Destination slot, `(sequence - 1) & 1` |
 | 36–39 | ASCII `SDM1` |
 | 40–71 | Selected logical copy packet |
-| 72–79 | Zero |
+| 72–75 | Zero |
 
 The logical source is `0x10000000`. The destinations are `0x20000000`
 and `0x20400000`. These values identify roles in a fixed 3 MiB copy.
