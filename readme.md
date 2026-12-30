@@ -14,6 +14,22 @@ Ny can read the active provider at `exec_anomalous_vessel_workspace_display_word
 Values 3 and 4 identify hosted Radeon and the Mesa reference respectively.
 Zero means CPU rows. The guest remains on CPU when the kernel has no provider.
 
+For a more detailed [readback status](docs/adr/0005-report-the-active-readback-path.md),
+read `exec_anomalous_vessel_workspace_display_word(13)` on each Ny paint.
+This describes the path available for the next presentation.
+
+| Word 13 | Word 12 | Path |
+| --- | --- | --- |
+| 0 | 0 | Local CPU rows, unknown profile or unsealed queue |
+| 3 | 3 | Radeon OpenGL |
+| 4 | 4 | Mesa reference OpenGL |
+| 5 | 3 | Radeon with sealed SDM1 logical copies |
+| 6 | 3 | Radeon with sealed SDM2 guest GPU virtual ranges |
+| 7 | 0 | CPU rows after an active queue retired |
+
+A refused scene replays unchanged on the CPU. The next Ny paint sees
+the change. Neither word authorizes submission or confirms a completed copy.
+
 On the reference 8060S, the guest can select a [logical copy](docs/adr/0003-select-logical-copy-slots.md)
 or use [guest GPU virtual addresses](docs/adr/0004-carry-guest-gpu-virtual-ranges.md).
 The latter carries the selected packet and its three mapping descriptors

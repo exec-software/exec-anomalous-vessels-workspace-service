@@ -54,9 +54,15 @@ pub(crate) struct scene_queue {
 
 #[cfg(any(feature = "uniscreen_queue", test))]
 impl scene_queue {
+    // A local transition, never an incoming provider or packet profile.
+    const retired: u32 = 7;
+
     pub(crate) fn new(word4: u64) -> Self {
         Self {
-            mode: (word4 >> 32) as u32,
+            mode: match word4 >> 32 {
+                mode @ 3..=6 => mode as u32,
+                _ => 0,
+            },
             next: 0,
             received: 0,
             packets: [0; 40],
@@ -112,6 +118,16 @@ impl scene_queue {
             3 | 4 => i64::from(self.mode),
             5 | 6 if self.next != 0 => 3,
             _ => 0,
+        }
+    }
+
+    // Word 13 describes the next presentation. Keep word 12 and submission
+    // gated by provider(), including the successful seal of both SDMA slots.
+    pub(crate) fn readback_mode(&self) -> i64 {
+        if self.mode == Self::retired || self.provider() != 0 {
+            i64::from(self.mode)
+        } else {
+            0
         }
     }
 
@@ -183,7 +199,7 @@ impl scene_queue {
                 dst.copy_from_slice(&record);
             }
             if !submit(&bytes[..size])? {
-                self.mode = 0;
+                self.mode = Self::retired;
                 return Ok(false);
             }
             offset += count;
@@ -193,7 +209,7 @@ impl scene_queue {
                 self.next = next;
             } else {
                 // The last frame was accepted. Future frames use CPU rows.
-                self.mode = 0;
+                self.mode = Self::retired;
             }
         }
         Ok(true)
@@ -372,6 +388,7 @@ mod tests {
             }
         }
         assert_eq!(queue.provider(), 0);
+        assert_eq!(queue.readback_mode(), 0);
         queue
     }
 
@@ -404,6 +421,7 @@ mod tests {
             assert_eq!(queue.sdma_emit(0, 1), 0);
             queue.sdma_seal(0);
             assert_eq!(queue.provider(), 0);
+            assert_eq!(queue.readback_mode(), 0);
         }
         for partial in 0..length {
             let mut queue = scene_queue::new(mode << 32);
@@ -413,6 +431,7 @@ mod tests {
             }
             queue.sdma_seal(0);
             assert_eq!(queue.provider(), 0);
+            assert_eq!(queue.readback_mode(), 0);
             assert_eq!(queue.sdma_mode(), 0);
             assert_eq!(queue.sdma_emit(partial, 1), 0);
         }
@@ -420,10 +439,12 @@ mod tests {
         queue.sdma_seal(1);
         queue.sdma_seal(0);
         assert_eq!(queue.provider(), 0);
+        assert_eq!(queue.readback_mode(), 0);
         let mut queue = pending(mode);
         assert_eq!(queue.sdma_emit(length, 0), 0);
         queue.sdma_seal(0);
         assert_eq!(queue.provider(), 0);
+        assert_eq!(queue.readback_mode(), 0);
     }
 
     #[test]
@@ -516,6 +537,7 @@ mod tests {
         assert_eq!(calls, 2);
         assert_eq!(queue.next, 1);
         assert_eq!(queue.provider(), 0);
+        assert_eq!(queue.readback_mode(), 7);
         assert_eq!(queue.present(&scene, &ops, |_| panic!()), Ok(false));
         let mut queue = pending(mode);
         queue.sdma_seal(0);
@@ -528,7 +550,33 @@ mod tests {
             Ok(true)
         );
         assert_eq!(queue.provider(), 0);
+        assert_eq!(queue.readback_mode(), 7);
         assert_eq!(queue.present(&scene, &ops, |_| panic!()), Ok(false));
+    }
+
+    #[test]
+    fn readback_mode_tracks_the_live_queue_and_never_revives_a_retired_session() {
+        let scene = composition::new();
+        let ops = [primitive::rectangle(0, 0, 4, 4, 0xaabbcc)];
+        for (mode, provider) in [(3, 3), (4, 4), (5, 3), (6, 3)] {
+            let mut queue = match mode {
+                5 | 6 => pending(mode),
+                _ => scene_queue::new(mode << 32),
+            };
+            queue.sdma_seal(0);
+            assert_eq!(queue.provider(), provider);
+            assert_eq!(queue.readback_mode(), mode as i64);
+            assert_eq!(queue.present(&scene, &ops, |_| Ok(true)), Ok(true));
+            assert_eq!(queue.readback_mode(), mode as i64);
+            assert_eq!(queue.present(&scene, &ops, |_| Ok(false)), Ok(false));
+            assert_eq!(queue.provider(), 0);
+            assert_eq!(queue.readback_mode(), 7);
+            assert_eq!(queue.sdma_emit(0, 1), 0);
+            queue.sdma_seal(0);
+            assert_eq!(queue.present(&scene, &ops, |_| panic!()), Ok(false));
+            assert_eq!(queue.readback_mode(), 7);
+            assert_eq!(scene_queue::new(0).readback_mode(), 0);
+        }
     }
 
     #[test]
@@ -552,9 +600,10 @@ mod tests {
     fn queue_negotiation_and_denial_preserve_the_pending_scene() {
         let scene = composition::new();
         let list = [primitive::rectangle(0, 0, 100, 100, 0xc4d2e3); 335];
-        for code in [0_u64, 1, 2, 5, 6, u64::from(u32::MAX)] {
+        for code in [0_u64, 1, 2, 5, 6, 7, 8, u64::from(u32::MAX)] {
             let mut queue = scene_queue::new((code << 32) | 3);
             assert_eq!(queue.provider(), 0);
+            assert_eq!(queue.readback_mode(), 0);
             assert_eq!(queue.present(&scene, &list, |_| panic!()), Ok(false));
         }
         for code in [3, 4] {
@@ -571,6 +620,7 @@ mod tests {
             );
             assert_eq!(calls, 2);
             assert_eq!(queue.provider(), 0);
+            assert_eq!(queue.readback_mode(), 7);
             assert_eq!(queue.present(&scene, &list, |_| panic!()), Ok(false));
             let mut row = [0u8; 3072];
             scene.paint(1, &list, &mut row);
