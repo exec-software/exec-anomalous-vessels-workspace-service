@@ -29,7 +29,52 @@ fn silk(distance: i32, twist: i32) -> i32 {
     ((light * (112 + filament)) >> 8) + (bloom(distance * 12) >> 2)
 }
 
-fn pixel(x: i32, y: i32, t: i32, light: bool) -> [u8; 3] {
+// RGB rows hold the base level and signed edge, glow, middle and cool
+// weights. Each pair is dark then light. Keep Vesper's paint.comp in sync.
+type coefficients = [[i32; 5]; 3];
+const palettes: [[coefficients; 2]; 3] = [
+    // Copper
+    [
+        [
+            [20, 175, 36, 15, 0],
+            [19, 66, 10, 37, 10],
+            [24, 29, 9, 41, 18],
+        ],
+        [
+            [240, 9, 0, -44, -24],
+            [234, -48, -23, 0, -9],
+            [224, -59, -32, 10, 0],
+        ],
+    ],
+    // Lagoon
+    [
+        [
+            [9, 12, 0, 33, 12],
+            [21, 154, 23, 60, 6],
+            [34, 136, 33, 123, 15],
+        ],
+        [
+            [222, -92, -21, -68, 0],
+            [244, -12, -13, -39, 0],
+            [241, -25, -14, 3, 0],
+        ],
+    ],
+    // Iris
+    [
+        [
+            [23, 112, 32, 156, 10],
+            [14, 51, 7, 48, 6],
+            [38, 178, 39, 53, 11],
+        ],
+        [
+            [245, -36, -10, 8, 0],
+            [232, -82, -22, -57, 0],
+            [248, 5, -9, -50, 0],
+        ],
+    ],
+];
+
+fn pixel(x: i32, y: i32, t: i32, colours: &coefficients) -> [u8; 3] {
     // Warp the three ribbons together, then offset the two outer
     // crests independently. All angles advance by whole turns per loop.
     let a = wave(6 * x + 2 * y + t + 3700);
@@ -44,29 +89,16 @@ fn pixel(x: i32, y: i32, t: i32, light: bool) -> [u8; 3] {
     let cool = bloom((u + swirl) >> 1);
     // Screen-anchored fractional RGB8 rounding avoids temporal noise.
     let dither = ((x * 171 + y * 231) ^ (x * y * 13)) & 255;
-    let colour = if light {
-        [
-            240 * 256 + 9 * edge - 44 * middle - 24 * cool,
-            234 * 256 - 48 * edge - 23 * glow - 9 * cool,
-            224 * 256 - 59 * edge - 32 * glow + 10 * middle,
-        ]
-    } else {
-        [
-            20 * 256 + 175 * edge + 36 * glow + 15 * middle,
-            19 * 256 + 66 * edge + 10 * glow + 37 * middle + 10 * cool,
-            24 * 256 + 29 * edge + 9 * glow + 41 * middle + 18 * cool,
-        ]
-    };
-    colour.map(|v| ((v + dither) >> 8).clamp(0, 255) as u8)
+    colours.map(|[base, e, g, m, c]| {
+        let value = base * 256 + e * edge + g * glow + m * middle + c * cool;
+        ((value + dither) >> 8).clamp(0, 255) as u8
+    })
 }
 
-pub(super) fn paint(row: i64, pixels: &mut scanline, phase: i64, light: i64) {
+pub(super) fn paint(row: i64, pixels: &mut scanline, phase: i64, light: i64, palette: i64) {
+    let colours = &palettes[palette as usize][light as usize];
+    let t = (phase as i32 & 511) * 16;
     for (x, dst) in pixels.chunks_exact_mut(3).enumerate() {
-        dst.copy_from_slice(&pixel(
-            x as i32,
-            row as i32,
-            (phase as i32 & 511) * 16,
-            light != 0,
-        ));
+        dst.copy_from_slice(&pixel(x as i32, row as i32, t, colours));
     }
 }

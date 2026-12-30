@@ -253,7 +253,7 @@ fn mix(dst: u8, src: u8, alpha: u32) -> u8 {
 // For a rectangle these are exclusive right/bottom bounds. For a line
 // they are inclusive endpoints. Printable tags select an outline and use
 // the third coordinate for font size. Tags above ASCII store a corner radius.
-// Ember tide stores phase and theme in the first two fields.
+// Ember tide stores phase, theme and palette in the first three fields.
 #[derive(Clone, Copy)]
 pub struct primitive {
     x: i16,
@@ -348,11 +348,19 @@ impl primitive {
     }
 
     pub fn ember_tide(phase: i64, light: i64) -> Self {
+        Self::ember_tide_palette(phase, light, 0)
+    }
+
+    pub fn ember_tide_palette(phase: i64, light: i64, palette: i64) -> Self {
         Self::new(
             ember_tide,
             phase.rem_euclid(512),
             light.clamp(0, 1),
-            0,
+            if (0..=2).contains(&palette) {
+                palette
+            } else {
+                0
+            },
             0,
             0,
         )
@@ -393,7 +401,7 @@ impl primitive {
         let end = i64::from(self.end);
         let x = i64::from(self.x);
         if self.tag == ember_tide {
-            return uniscreen_tide::paint(row, pixels, x, top);
+            return uniscreen_tide::paint(row, pixels, x, top, end);
         }
         if self.tag == radial {
             let alpha = ((end >> 12) & 15) | ((bottom >> 8) & 240);
@@ -674,6 +682,31 @@ mod tests {
         scene.paint(384, &[tide, front], &mut again);
         dark[512 * 3..513 * 3].copy_from_slice(&[0x12, 0x34, 0x56]);
         assert_eq!(again, dark);
+    }
+
+    #[test]
+    fn ember_tide_palettes_share_phase_and_preserve_copper() {
+        // Dark and light pairs for Copper, Lagoon and Iris at phase 127.
+        let mut pixels = [0; width * 3];
+        for (palette, light, centre, right) in [
+            (0, 0, [109, 61, 58], [180, 84, 65]),
+            (0, 1, [222, 195, 180], [232, 177, 154]),
+            (1, 0, [25, 105, 139], [26, 165, 190]),
+            (1, 1, [160, 220, 222], [123, 215, 211]),
+            (2, 0, [126, 49, 144], [167, 68, 213]),
+            (2, 1, [227, 174, 230], [212, 141, 232]),
+        ] {
+            primitive::ember_tide_palette(127, light, palette).paint(384, &mut pixels);
+            assert_eq!(pixel(&pixels, 512), centre);
+            assert_eq!(pixel(&pixels, width - 1), right);
+            let mut wrapped = [0; width * 3];
+            primitive::ember_tide_palette(-385, light, palette).paint(384, &mut wrapped);
+            assert_eq!(wrapped, pixels);
+            if palette == 0 {
+                primitive::ember_tide(127, light).paint(384, &mut wrapped);
+                assert_eq!(wrapped, pixels);
+            }
+        }
     }
 
     #[test]

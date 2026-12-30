@@ -305,7 +305,7 @@ mod host {
                     ((end >> 12) & 15) | ((bottom >> 8) & 240),
                 ),
                 vignette => Self::edge_wash(rgb, end, bottom),
-                ember_tide => Self::ember_tide(x, y),
+                ember_tide => Self::ember_tide_palette(x, y, end),
                 byte @ 32..=126 => Self::character(x, y, end, rgb, i64::from(byte)),
                 tag @ 129..=255 => {
                     let radius = i64::from(tag - round);
@@ -740,7 +740,7 @@ mod tests {
             bad[at] = invalid;
             assert!(composition::decode_scene(1, 0, 0, &bad).is_none());
         }
-        for at in 4..11 {
+        for at in 5..11 {
             let mut bad = tide.record();
             bad[at] = 1;
             assert!(composition::decode_scene(1, 0, 0, &bad).is_none());
@@ -751,6 +751,28 @@ mod tests {
         for first in [ops[1], tide] {
             let repeated = [first.record(), tide.record()].concat();
             assert!(composition::decode_scene(2, 0, 0, &repeated).is_none());
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn ember_tide_palette_round_trips_and_rejects_noncanonical_wire_values() {
+        let copper = primitive::ember_tide(311, 1).record();
+        for id in [i64::MIN, -1, 0, 3, 65537, i64::MAX] {
+            assert_eq!(primitive::ember_tide_palette(311, 1, id).record(), copper);
+        }
+        for id in 0..=2 {
+            let mut expected = copper;
+            expected[4] = id as u8;
+            let op = primitive::ember_tide_palette(311, 1, id);
+            assert_eq!(op.record(), expected);
+            let (scene, list) = composition::decode_scene(1, 0, 0, &expected).unwrap();
+            assert_eq!(chunks(&scene, &list), chunks(&scene, &[op]));
+        }
+        for id in [i16::MIN, -1, 3, 255, 256, i16::MAX] {
+            let mut bad = copper;
+            bad[4..6].copy_from_slice(&id.to_le_bytes());
+            assert!(composition::decode_scene(1, 0, 0, &bad).is_none());
         }
     }
 
