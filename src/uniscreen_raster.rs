@@ -10,6 +10,8 @@ mod uniscreen_gradient;
 mod uniscreen_queue;
 #[cfg(any(feature = "uniscreen_queue", test))]
 pub(crate) use uniscreen_queue::scene_queue;
+#[path = "uniscreen_tide.rs"]
+mod uniscreen_tide;
 #[path = "uniscreen_type.rs"]
 mod uniscreen_type;
 
@@ -28,6 +30,7 @@ const rect: u8 = 0;
 const line: u8 = 1;
 const radial: u8 = 2;
 const vignette: u8 = 3;
+const ember_tide: u8 = 4;
 const round: u8 = 128;
 
 // The implicit, opaque base preserves the original display list contract.
@@ -84,6 +87,12 @@ impl composition {
         };
         self.count += 1;
         true
+    }
+
+    /// Ember tide replaces the whole base. Keep it at primitive zero,
+    /// before any explicit layer, whether recording or decoding a scene.
+    pub fn accepts(&self, index: usize, op: &primitive) -> bool {
+        op.tag != ember_tide || (index == 0 && (self.count == 1 || self.groups[1].first != 0))
     }
 
     pub fn blur_before_next_group(&mut self) -> bool {
@@ -244,6 +253,7 @@ fn mix(dst: u8, src: u8, alpha: u32) -> u8 {
 // For a rectangle these are exclusive right/bottom bounds. For a line
 // they are inclusive endpoints. Printable tags select an outline and use
 // the third coordinate for font size. Tags above ASCII store a corner radius.
+// Ember tide stores phase and theme in the first two fields.
 #[derive(Clone, Copy)]
 pub struct primitive {
     x: i16,
@@ -337,6 +347,17 @@ impl primitive {
         )
     }
 
+    pub fn ember_tide(phase: i64, light: i64) -> Self {
+        Self::new(
+            ember_tide,
+            phase.rem_euclid(512),
+            light.clamp(0, 1),
+            0,
+            0,
+            0,
+        )
+    }
+
     pub fn edge_wash(rgb: i64, opacity: i64, start: i64) -> Self {
         Self::new(
             vignette,
@@ -371,6 +392,9 @@ impl primitive {
         let bottom = i64::from(self.bottom);
         let end = i64::from(self.end);
         let x = i64::from(self.x);
+        if self.tag == ember_tide {
+            return uniscreen_tide::paint(row, pixels, x, top);
+        }
         if self.tag == radial {
             let alpha = ((end >> 12) & 15) | ((bottom >> 8) & 240);
             return uniscreen_gradient::paint(
@@ -630,6 +654,26 @@ mod tests {
             }
         });
         assert_eq!(seen, height);
+    }
+
+    #[test]
+    fn ember_tide_overwrites_whole_rows_and_preserves_foreground_clips() {
+        let mut scene = composition::new();
+        let mut dark = [0; width * 3];
+        let mut again = [255; width * 3];
+        let tide = primitive::ember_tide(0, 0);
+        tide.paint(384, &mut dark);
+        primitive::ember_tide(512, 0).paint(384, &mut again);
+        assert_eq!(again, dark);
+        for other in [primitive::ember_tide(0, 1), primitive::ember_tide(128, 0)] {
+            other.paint(384, &mut again);
+            assert_ne!(again, dark);
+        }
+        assert!(scene.begin(1, 512, 384, 1, 1, 255));
+        let front = primitive::rectangle(0, 0, 1024, 768, 0x123456);
+        scene.paint(384, &[tide, front], &mut again);
+        dark[512 * 3..513 * 3].copy_from_slice(&[0x12, 0x34, 0x56]);
+        assert_eq!(again, dark);
     }
 
     #[test]
