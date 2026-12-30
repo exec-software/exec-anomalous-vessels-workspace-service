@@ -134,6 +134,9 @@ extern "C" fn exec_anomalous_vesper_radeon_sdma_guest_emit(index: i64, value: i6
 
 fn push(op: primitive) -> i64 {
     with_transport(|session| {
+        if !session.layers.accepts(session.count, &op) {
+            withdraw();
+        }
         let Some(slot) = session.commands.get_mut(session.count) else {
             withdraw()
         };
@@ -146,6 +149,11 @@ fn push(op: primitive) -> i64 {
 #[unsafe(no_mangle)]
 extern "C" fn exec_anomalous_vessel_workspace_advance(ascii: i64, size: i64) -> i64 {
     raster::advance(ascii, size)
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn exec_anomalous_vessel_workspace_ember_tide(phase: i64, light: i64) -> i64 {
+    push(primitive::ember_tide(phase, light))
 }
 
 #[unsafe(no_mangle)]

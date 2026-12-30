@@ -145,6 +145,7 @@ impl scene_queue {
         }
         let layers = &scene.groups[1..scene.count];
         if ops.len() > capacity
+            || ops.iter().enumerate().any(|(i, op)| !scene.accepts(i, op))
             || layers
                 .last()
                 .is_some_and(|g| usize::from(g.first) > ops.len())
@@ -218,7 +219,9 @@ impl scene_queue {
 
 #[cfg(target_os = "linux")]
 mod host {
-    use super::super::{height, layer_capacity, line, radial, rect, round, vignette, width};
+    use super::super::{
+        ember_tide, height, layer_capacity, line, radial, rect, round, vignette, width,
+    };
     use super::{capacity, composition, primitive, record_size};
 
     fn word(bytes: &[u8], offset: usize) -> u16 {
@@ -261,7 +264,7 @@ mod host {
             let mut list = Vec::with_capacity(ops);
             for bytes in commands.chunks_exact(record_size) {
                 let op = primitive::decode_record(bytes)?;
-                if op.record() != bytes {
+                if op.record() != bytes || !scene.accepts(list.len(), &op) {
                     return None;
                 }
                 list.push(op);
@@ -302,6 +305,7 @@ mod host {
                     ((end >> 12) & 15) | ((bottom >> 8) & 240),
                 ),
                 vignette => Self::edge_wash(rgb, end, bottom),
+                ember_tide => Self::ember_tide(x, y),
                 byte @ 32..=126 => Self::character(x, y, end, rgb, i64::from(byte)),
                 tag @ 129..=255 => {
                     let radius = i64::from(tag - round);
@@ -697,6 +701,57 @@ mod tests {
         let mut row = [255; 3072];
         copy.paint(80, &list, &mut row);
         assert_eq!(row, [0; 3072]);
+    }
+
+    #[test]
+    fn ember_tide_rejects_late_or_layered_commands_before_submitting_any_chunk() {
+        let tide = primitive::ember_tide(511, 1);
+        let mut scene = composition::new();
+        let mut queue = scene_queue::new(3 << 32);
+        let mut list = [primitive::empty; 335];
+        list[334] = tide;
+        assert_eq!(queue.present(&scene, &list, |_| panic!()), Err(()));
+        list[0] = tide;
+        assert_eq!(queue.present(&scene, &list, |_| panic!()), Err(()));
+        assert!(scene.begin(0, 0, 0, 1024, 768, 255));
+        assert_eq!(queue.present(&scene, &[tide], |_| panic!()), Err(()));
+        assert_eq!(queue.provider(), 3);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn ember_tide_requires_one_canonical_opaque_base_record() {
+        let tide = primitive::ember_tide(-1, 2);
+        assert_eq!(tide.record(), [255, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 4]);
+        assert_eq!(
+            primitive::ember_tide(512, -1).record(),
+            primitive::ember_tide(0, 0).record()
+        );
+        let mut scene = composition::new();
+        assert!(scene.begin(1, 0, 0, 10, 10, 128));
+        let ops = [tide, primitive::rectangle(0, 0, 10, 10, 0xff0000)];
+        let packets = chunks(&scene, &ops);
+        let records = &packets[0][40..];
+        let (copy, list) = composition::decode_scene(2, 1, 0, records).unwrap();
+        assert_eq!(chunks(&copy, &list), packets);
+
+        for (at, invalid) in [(1, 2), (1, 255), (2, 2), (3, 255)] {
+            let mut bad = tide.record();
+            bad[at] = invalid;
+            assert!(composition::decode_scene(1, 0, 0, &bad).is_none());
+        }
+        for at in 4..11 {
+            let mut bad = tide.record();
+            bad[at] = 1;
+            assert!(composition::decode_scene(1, 0, 0, &bad).is_none());
+        }
+        let mut explicit = records.to_vec();
+        explicit[0] = 0;
+        assert!(composition::decode_scene(2, 1, 0, &explicit).is_none());
+        for first in [ops[1], tide] {
+            let repeated = [first.record(), tide.record()].concat();
+            assert!(composition::decode_scene(2, 0, 0, &repeated).is_none());
+        }
     }
 
     #[cfg(target_os = "linux")]

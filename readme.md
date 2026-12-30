@@ -5,6 +5,18 @@ guest in [Anomalous](https://github.com/exec-software/exec-anomalous).
 By default the guest composites its scene on the CPU and sends RGB rows to the kernel.
 The service mounts at `vessels/workspace-service`.
 
+## Paint an Ember tide background
+
+The [Ember tide canvas](docs/adr/0006-replay-the-ember-tide-canvas.md)
+is a built-in procedural background. Ny supplies the phase and theme.
+The workspace records one primitive before the first layer. Vesper can
+paint it on the GPU and the workspace can replay the same phase in
+RGB8 rows if the renderer retires.
+
+A hosted recorder calls `composition::accepts(index, &op)` before
+appending each primitive. Tag 4 can appear only at index zero on the
+implicit base. The queue validates both its placement and encoding.
+
 ## Present a scene through QEMU
 
 Build the workspace service with `uniscreen_queue` in an assembled image
