@@ -179,6 +179,8 @@ extern "C" fn exec_anomalous_vessel_workspace_display_word(index: i64) -> i64 {
             6..=9 => (session.display_words[index as usize - 6] >> 32) as i64,
             #[cfg(feature = "uniscreen_queue")]
             12 => session.queue.provider(),
+            #[cfg(feature = "uniscreen_queue")]
+            13 => session.queue.readback_mode(),
             _ => 0,
         }
     })
