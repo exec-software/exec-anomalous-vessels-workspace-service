@@ -20,6 +20,20 @@ A hosted recorder calls `composition::accepts(index, &op)` before
 appending each primitive. Tag 4 can appear only at index zero on the
 implicit base. The queue validates both its placement and encoding.
 
+## Restore Canvas settings in the same session
+
+On launch, Ny reads the [Canvas profile](docs/adr/0008-stage-the-canvas-profile.md)
+with `exec_anomalous_vessel_workspace_display_word(11)`. Zero means the
+desktop should use its defaults. When the user applies changed settings,
+call `exec_anomalous_vessel_workspace_canvas_profile(profile)` before
+presenting the new frame. One means staged and zero means invalid.
+Skip this call for previews and animation ticks.
+
+The service sends one private preface before the frame on either rendering
+path. A matching supervisor retains the profile after successful presentation
+so the next `desktop` command can restore it. The QEMU launcher can
+optionally seed a fresh boot from a host profile.
+
 ## Present a scene through QEMU
 
 Build the workspace service with `uniscreen_queue` in an assembled image
@@ -73,6 +87,8 @@ the [Anomalous Rust toolchain](https://github.com/exec-software/exec-anomalous/b
 
 ```sh
 mkdir -p target
+rustc --edition 2024 --test -D warnings src/uniscreen_canvas.rs -o target/canvas-tests
+target/canvas-tests
 rustc --edition 2024 --test -D warnings src/uniscreen_raster.rs -o target/raster-tests
 target/raster-tests
 ```

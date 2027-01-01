@@ -9,6 +9,8 @@ use core::arch::asm;
 use core::ptr;
 use core::sync::atomic::{AtomicPtr, Ordering};
 
+#[path = "uniscreen_canvas.rs"]
+mod canvas;
 #[path = "uniscreen_raster.rs"]
 mod raster;
 use raster::primitive;
@@ -34,6 +36,7 @@ struct transport {
     pointer: pointer,
     pending: Option<rite_physical_input_v1>,
     display_words: [u64; 6],
+    pending_canvas: Option<canvas::profile>,
     #[cfg(feature = "uniscreen_queue")]
     queue: raster::scene_queue,
     commands: &'static mut [primitive; raster::capacity],
@@ -75,6 +78,7 @@ extern "C" fn anomalous_workspace_service_run(
         // The entry stub passes through six scalar registers unchanged.
         // Their interpretation belongs to the Ny presenter.
         display_words: [word0, word1, word2, word3, word4, word5],
+        pending_canvas: None,
         #[cfg(feature = "uniscreen_queue")]
         queue: raster::scene_queue::new(word4),
         // SAFETY: The workspace enters exactly once in a fresh address space.
@@ -190,16 +194,28 @@ extern "C" fn exec_anomalous_vessel_workspace_vignette(
 extern "C" fn exec_anomalous_vessel_workspace_display_word(index: i64) -> i64 {
     with_transport(|session| {
         // PCI occupies six low halves. The first four high halves carry
-        // the optional DDC timing. Widen each dword without sign extension.
+        // the optional DDC timing. Word 10 stays private to the queue.
+        // Word 11 is the Canvas profile at launch, zero when absent.
         match index {
             0..=5 => i64::from(session.display_words[index as usize] as u32),
-            6..=9 => (session.display_words[index as usize - 6] >> 32) as i64,
+            6..=9 | 11 => (session.display_words[index as usize - 6] >> 32) as i64,
             #[cfg(feature = "uniscreen_queue")]
             12 => session.queue.provider(),
             #[cfg(feature = "uniscreen_queue")]
             13 => session.queue.readback_mode(),
             _ => 0,
         }
+    })
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn exec_anomalous_vessel_workspace_canvas_profile(profile: i64) -> i64 {
+    let Some(profile) = canvas::profile::new(profile) else {
+        return 0;
+    };
+    with_transport(|session| {
+        session.pending_canvas = Some(profile);
+        1
     })
 }
 
@@ -277,6 +293,15 @@ extern "C" fn exec_anomalous_vessel_workspace_blur() -> i64 {
 #[unsafe(no_mangle)]
 extern "C" fn exec_anomalous_vessel_workspace_present() -> i64 {
     with_transport(|session| {
+        // Send the next frame's preference once, even if a refused
+        // queue later replays this same display list as CPU rows.
+        if let Some(profile) = session.pending_canvas.take() {
+            session
+                .bridge
+                .private_patch(&profile.patch())
+                .and_then(rite_bridge::empty_ok)
+                .unwrap_or_else(|_| withdraw());
+        }
         #[cfg(feature = "uniscreen_queue")]
         if session
             .queue
@@ -332,21 +357,24 @@ extern "C" fn exec_anomalous_vessel_workspace_input(wakes: i64) -> i64 {
     with_transport(|session| session.input(wakes).unwrap_or_else(|_| withdraw()))
 }
 
-#[cfg(feature = "uniscreen_queue")]
 impl rite_bridge {
-    fn scene_chunk(&mut self, bytes: &[u8]) -> Result<bool, ()> {
-        use super::{
-            payload_offset, rite_operation, rite_payload_kind, rite_rights, rite_status,
-            write_bytes,
-        };
+    fn private_patch(&mut self, bytes: &[u8]) -> Result<super::rite_reply, ()> {
+        use super::{payload_offset, rite_operation, rite_payload_kind, rite_rights, write_bytes};
 
         write_bytes(payload_offset, bytes);
-        let reply = self.call(
+        self.call(
             rite_operation::display_update,
             rite_payload_kind::display_patch,
             rite_rights::display_update,
             bytes.len() as u32,
-        )?;
+        )
+    }
+
+    #[cfg(feature = "uniscreen_queue")]
+    fn scene_chunk(&mut self, bytes: &[u8]) -> Result<bool, ()> {
+        use super::{rite_payload_kind, rite_status};
+
+        let reply = self.private_patch(bytes)?;
         // call already checked the reply header, sequence and trace.
         if reply.status == rite_status::denied
             && reply.payload_kind == rite_payload_kind::none
