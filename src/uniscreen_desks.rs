@@ -1,4 +1,4 @@
-//! Private two-desk snapshot carried by the launch mailbox and display preface.
+//! Private live desks and named Reactor views carried by the launch mailbox and display prefaces.
 
 #[allow(non_camel_case_types)]
 pub struct profile([i64; 4]);
@@ -60,9 +60,57 @@ impl profile {
     }
 }
 
+/// The kernel has already validated the complete library, including names
+/// and their uniqueness. The launch copy is immutable for this session.
+pub fn views_seed(bytes: &[u8; 196]) -> [i64; 24] {
+    let mut words = [0; 24];
+    if bytes[..4] == *b"UVW1" {
+        for (word, chunk) in words.iter_mut().zip(bytes[4..].chunks_exact(8)) {
+            *word = i64::from_le_bytes(chunk.try_into().unwrap());
+        }
+    }
+    words
+}
+
+#[allow(non_camel_case_types)]
+pub struct view_edit {
+    slot: u32,
+    words: [i64; 4],
+}
+
+impl view_edit {
+    pub fn new(slot: i64, words: [i64; 4]) -> Option<Self> {
+        let [left, right, name0, name1] = words;
+        if !(0..6).contains(&slot)
+            || (words != [0; 4]
+                && (!desk(left, right) || name0 == 0 || name0 >> 60 != 0 || name1 >> 60 != 0))
+        {
+            return None;
+        }
+        Some(Self {
+            slot: slot as u32,
+            words,
+        })
+    }
+
+    pub fn patch(self) -> [u8; 82] {
+        let mut bytes = [0; 82];
+        bytes[0..2].copy_from_slice(&40_u16.to_le_bytes());
+        bytes[2..4].copy_from_slice(&5_u16.to_le_bytes());
+        // The display rite admits whole triples. Leave two trailing zeros.
+        bytes[32..40].copy_from_slice(&42_u64.to_le_bytes());
+        bytes[40..44].copy_from_slice(b"UVS1");
+        bytes[44..48].copy_from_slice(&self.slot.to_le_bytes());
+        for (chunk, word) in bytes[48..80].chunks_exact_mut(8).zip(self.words) {
+            chunk.copy_from_slice(&word.to_le_bytes());
+        }
+        bytes
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::profile;
+    use super::{profile, view_edit, views_seed};
 
     const fn card(x: i64, y: i64, w: i64, h: i64) -> i64 {
         x | (y << 10) | (w << 20) | (h << 30)
@@ -74,6 +122,67 @@ mod tests {
         card(62, 195, 430, 398) | (2 << 40) | (3 << 42) | (1 << 47),
         card(532, 195, 430, 398),
     ];
+
+    #[test]
+    fn views_seed_requires_its_own_tag_and_preserves_slot_order() {
+        let mut seed = [0; 196];
+        let mut expected = [0; 24];
+        for (slot, words) in expected.chunks_exact_mut(4).enumerate() {
+            let i = if slot < 4 {
+                slot / 2 * 2
+            } else {
+                (slot - 4) * 2
+            };
+            words.copy_from_slice(&[WORDS[i], WORDS[i + 1], slot as i64 + 1, 0]);
+        }
+        for (word, bytes) in expected.iter().zip(seed[4..].chunks_exact_mut(8)) {
+            bytes.copy_from_slice(&word.to_le_bytes());
+        }
+        for tag in [b"UDK1", b"UVS1", b"UVW2"] {
+            seed[..4].copy_from_slice(tag);
+            assert_eq!(views_seed(&seed), [0; 24]);
+        }
+        seed[..4].copy_from_slice(b"UVW1");
+        assert_eq!(views_seed(&seed), expected);
+    }
+
+    #[test]
+    fn views_preface_selects_exactly_one_slot_or_clears_it() {
+        let full = (1_i64 << 60) / 63;
+        for slot in 0..6 {
+            for words in [[WORDS[0], WORDS[1], full, full * 38], [0; 4]] {
+                let bytes = view_edit::new(slot, words).unwrap().patch();
+                let mut expected = [0; 82];
+                expected[0] = 40;
+                expected[2] = 5;
+                expected[32] = 42;
+                expected[40..44].copy_from_slice(b"UVS1");
+                expected[44] = slot as u8;
+                for (i, word) in words.iter().enumerate() {
+                    expected[48 + 8 * i..56 + 8 * i].copy_from_slice(&word.to_le_bytes());
+                }
+                assert_eq!((bytes.len() - 40) % 3, 0);
+                assert_eq!(bytes, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn views_reject_invalid_slots_partial_erasure_and_overwide_fields() {
+        for slot in [-1, 6, 1 << 32, i64::MAX, i64::MIN] {
+            assert!(view_edit::new(slot, [0; 4]).is_none());
+        }
+        for words in [
+            [WORDS[0], WORDS[1], 0, 0],
+            [0, 0, 1, 0],
+            [WORDS[0], WORDS[1] | 1 << 40, 1, 0],
+            [WORDS[0] | 1 << 58, WORDS[1], 1, 0],
+            [WORDS[0], WORDS[1], 1 << 60, 0],
+            [WORDS[0], WORDS[1], 1, -1],
+        ] {
+            assert!(view_edit::new(0, words).is_none());
+        }
+    }
 
     #[test]
     fn desks_preface_is_a_launch_seed_with_an_exact_header() {
