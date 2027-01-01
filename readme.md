@@ -8,7 +8,10 @@ The service mounts at `vessels/workspace-service`.
 ## Paint an Ember tide background
 
 The [Ember tide canvas](docs/adr/0006-replay-the-ember-tide-canvas.md)
-is a built-in procedural background. Ny supplies the phase and theme.
+is a built-in procedural background. Ny supplies the phase, theme and
+[palette](docs/adr/0007-record-ember-tide-palettes.md). The original
+two-argument import selects Copper. The palette import also supports
+Lagoon and Iris. Palette selection leaves the animation phase unchanged.
 The workspace records one primitive before the first layer. Vesper can
 paint it on the GPU and the workspace can replay the same phase in
 RGB8 rows if the renderer retires.
