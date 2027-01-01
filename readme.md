@@ -61,6 +61,21 @@ Use four zero words to clear a slot. A return of one means the next
 presentation will carry the request. Only the supervisor can confirm
 the updated collection. The workspace service never opens a profile file.
 
+## Read the last presented scene
+
+Ny can read [scene usage](docs/adr/0011-report-presented-scene-usage.md)
+through `exec_anomalous_vessel_workspace_display_word(index)`. Word 42
+counts primitives and word 43 counts explicit layers. For either word,
+divide by 65,536 to get the integer capacity and take the remainder to
+get the number of slots used. Current limits are 1,792 primitives and
+24 explicit layers. The implicit base consumes no layer slot.
+
+Zero means no reading is available yet. Both words start at zero on
+each launch and change together after the last acknowledgement for a
+queued scene or CPU frame. Reading them never requests another frame.
+They describe the desktop's display list. CPU load, memory pressure and
+GPU utilization require separate measurements.
+
 ## Present a scene through QEMU
 
 Build the workspace service with `uniscreen_queue` in an assembled image
