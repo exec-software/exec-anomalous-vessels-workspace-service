@@ -11,6 +11,8 @@ use core::sync::atomic::{AtomicPtr, Ordering};
 
 #[path = "uniscreen_canvas.rs"]
 mod canvas;
+#[path = "uniscreen_desks.rs"]
+mod desks;
 #[path = "uniscreen_raster.rs"]
 mod raster;
 use raster::primitive;
@@ -37,6 +39,8 @@ struct transport {
     pending: Option<rite_physical_input_v1>,
     display_words: [u64; 6],
     pending_canvas: Option<canvas::profile>,
+    launch_desks: [i64; 4],
+    pending_desks: Option<desks::profile>,
     #[cfg(feature = "uniscreen_queue")]
     queue: raster::scene_queue,
     commands: &'static mut [primitive; raster::capacity],
@@ -70,6 +74,10 @@ extern "C" fn anomalous_workspace_service_run(
 ) -> ! {
     let mut region = arena([0; 4096]);
     let list = &raw mut display_list;
+    // The first rite replaces the launch record with its 40-byte call.
+    // Copy the whole seed before the SDMA and desktop entries can issue one.
+    let mut seed = [0; 36];
+    super::read_bytes(0, &mut seed);
     let mut session = transport {
         bridge: rite_bridge { sequence: 0 },
         keyboard: keyboard_state::new(),
@@ -79,6 +87,8 @@ extern "C" fn anomalous_workspace_service_run(
         // Their interpretation belongs to the Ny presenter.
         display_words: [word0, word1, word2, word3, word4, word5],
         pending_canvas: None,
+        launch_desks: desks::profile::seed(&seed),
+        pending_desks: None,
         #[cfg(feature = "uniscreen_queue")]
         queue: raster::scene_queue::new(word4),
         // SAFETY: The workspace enters exactly once in a fresh address space.
@@ -203,6 +213,7 @@ extern "C" fn exec_anomalous_vessel_workspace_display_word(index: i64) -> i64 {
             12 => session.queue.provider(),
             #[cfg(feature = "uniscreen_queue")]
             13 => session.queue.readback_mode(),
+            14..=17 => session.launch_desks[index as usize - 14],
             _ => 0,
         }
     })
@@ -215,6 +226,22 @@ extern "C" fn exec_anomalous_vessel_workspace_canvas_profile(profile: i64) -> i6
     };
     with_transport(|session| {
         session.pending_canvas = Some(profile);
+        1
+    })
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn exec_anomalous_vessel_workspace_desks_profile(
+    first: i64,
+    first_right: i64,
+    second: i64,
+    second_right: i64,
+) -> i64 {
+    let Some(profile) = desks::profile::new([first, first_right, second, second_right]) else {
+        return 0;
+    };
+    with_transport(|session| {
+        session.pending_desks = Some(profile);
         1
     })
 }
@@ -293,14 +320,13 @@ extern "C" fn exec_anomalous_vessel_workspace_blur() -> i64 {
 #[unsafe(no_mangle)]
 extern "C" fn exec_anomalous_vessel_workspace_present() -> i64 {
     with_transport(|session| {
-        // Send the next frame's preference once, even if a refused
-        // queue later replays this same display list as CPU rows.
+        // Send each staged edit once, even if a refused queue later
+        // replays this same display list as CPU rows.
         if let Some(profile) = session.pending_canvas.take() {
-            session
-                .bridge
-                .private_patch(&profile.patch())
-                .and_then(rite_bridge::empty_ok)
-                .unwrap_or_else(|_| withdraw());
+            session.bridge.preface(&profile.patch());
+        }
+        if let Some(profile) = session.pending_desks.take() {
+            session.bridge.preface(&profile.patch());
         }
         #[cfg(feature = "uniscreen_queue")]
         if session
@@ -358,6 +384,12 @@ extern "C" fn exec_anomalous_vessel_workspace_input(wakes: i64) -> i64 {
 }
 
 impl rite_bridge {
+    fn preface(&mut self, bytes: &[u8]) {
+        self.private_patch(bytes)
+            .and_then(Self::empty_ok)
+            .unwrap_or_else(|_| withdraw());
+    }
+
     fn private_patch(&mut self, bytes: &[u8]) -> Result<super::rite_reply, ()> {
         use super::{payload_offset, rite_operation, rite_payload_kind, rite_rights, write_bytes};
 

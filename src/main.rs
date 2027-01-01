@@ -402,8 +402,8 @@ fn write_bytes(offset: usize, bytes: &[u8]) {
 fn read_bytes(offset: usize, bytes: &mut [u8]) {
     assert!(offset <= 4096 && bytes.len() <= 4096 - offset);
     // SAFETY: The checked range lies within the mapped normal-memory mailbox,
-    // disjoint from the private destination. The kernel has returned and cannot
-    // change this reply while the vessel copies it.
+    // disjoint from the private destination. The kernel supplied the launch seed or
+    // reply before entry and cannot alter it during this copy.
     unsafe { mailbox_copy::read((mailbox_address as *const u8).add(offset), bytes) };
 }
 #[panic_handler]
