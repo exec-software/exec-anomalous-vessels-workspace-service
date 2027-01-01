@@ -34,6 +34,19 @@ path. A matching supervisor retains the profile after successful presentation
 so the next `desktop` command can restore it. The QEMU launcher can
 optionally seed a fresh boot from a host profile.
 
+## Restore both Uniscreen desks
+
+The workspace copies the [two-desk launch record](docs/adr/0009-stage-the-two-uniscreen-desks.md)
+before using the mailbox for its first rite. Ny reads the two pairs of
+snapshot and right rectangle at display words 14–17. Four zeros select
+the default arrangement. An invalid record discards both pairs.
+
+After a committed change, Ny calls
+`exec_anomalous_vessel_workspace_desks_profile(first, first_right, second, second_right)`.
+One means staged. Zero leaves the previous candidate intact. The service
+sends the record once before the next frame, even when a refused GPU
+scene must replay on the CPU. Canvas settings are staged independently.
+
 ## Present a scene through QEMU
 
 Build the workspace service with `uniscreen_queue` in an assembled image
@@ -89,6 +102,8 @@ the [Anomalous Rust toolchain](https://github.com/exec-software/exec-anomalous/b
 mkdir -p target
 rustc --edition 2024 --test -D warnings src/uniscreen_canvas.rs -o target/canvas-tests
 target/canvas-tests
+rustc --edition 2024 --test -D warnings src/uniscreen_desks.rs -o target/desks-tests
+target/desks-tests
 rustc --edition 2024 --test -D warnings src/uniscreen_raster.rs -o target/raster-tests
 target/raster-tests
 ```
