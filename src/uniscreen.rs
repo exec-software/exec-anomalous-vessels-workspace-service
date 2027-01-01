@@ -41,6 +41,8 @@ struct transport {
     pending_canvas: Option<canvas::profile>,
     launch_desks: [i64; 4],
     pending_desks: Option<desks::profile>,
+    launch_views: [i64; 24],
+    pending_view: Option<desks::view_edit>,
     #[cfg(feature = "uniscreen_queue")]
     queue: raster::scene_queue,
     commands: &'static mut [primitive; raster::capacity],
@@ -74,10 +76,12 @@ extern "C" fn anomalous_workspace_service_run(
 ) -> ! {
     let mut region = arena([0; 4096]);
     let list = &raw mut display_list;
-    // The first rite replaces the launch record with its 40-byte call.
-    // Copy the whole seed before the SDMA and desktop entries can issue one.
+    // Copy both private launch records before the first rite reuses the
+    // mailbox. The kernel leaves absent records zeroed independently.
     let mut seed = [0; 36];
     super::read_bytes(0, &mut seed);
+    let mut views = [0; 196];
+    super::read_bytes(seed.len(), &mut views);
     let mut session = transport {
         bridge: rite_bridge { sequence: 0 },
         keyboard: keyboard_state::new(),
@@ -89,6 +93,8 @@ extern "C" fn anomalous_workspace_service_run(
         pending_canvas: None,
         launch_desks: desks::profile::seed(&seed),
         pending_desks: None,
+        launch_views: desks::views_seed(&views),
+        pending_view: None,
         #[cfg(feature = "uniscreen_queue")]
         queue: raster::scene_queue::new(word4),
         // SAFETY: The workspace enters exactly once in a fresh address space.
@@ -214,6 +220,7 @@ extern "C" fn exec_anomalous_vessel_workspace_display_word(index: i64) -> i64 {
             #[cfg(feature = "uniscreen_queue")]
             13 => session.queue.readback_mode(),
             14..=17 => session.launch_desks[index as usize - 14],
+            18..=41 => session.launch_views[index as usize - 18],
             _ => 0,
         }
     })
@@ -243,6 +250,23 @@ extern "C" fn exec_anomalous_vessel_workspace_desks_profile(
     with_transport(|session| {
         session.pending_desks = Some(profile);
         1
+    })
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn exec_anomalous_vessel_workspace_views_profile(
+    slot: i64,
+    left: i64,
+    right: i64,
+    name0: i64,
+    name1: i64,
+) -> i64 {
+    with_transport(|session| {
+        if session.pending_view.is_some() {
+            return 0;
+        }
+        session.pending_view = desks::view_edit::new(slot, [left, right, name0, name1]);
+        i64::from(session.pending_view.is_some())
     })
 }
 
@@ -327,6 +351,9 @@ extern "C" fn exec_anomalous_vessel_workspace_present() -> i64 {
         }
         if let Some(profile) = session.pending_desks.take() {
             session.bridge.preface(&profile.patch());
+        }
+        if let Some(edit) = session.pending_view.take() {
+            session.bridge.preface(&edit.patch());
         }
         #[cfg(feature = "uniscreen_queue")]
         if session

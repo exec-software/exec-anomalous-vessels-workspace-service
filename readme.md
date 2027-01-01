@@ -47,6 +47,20 @@ One means staged. Zero leaves the previous candidate intact. The service
 sends the record once before the next frame, even when a refused GPU
 scene must replay on the CPU. Canvas settings are staged independently.
 
+## Restore named Reactor views
+
+The [Views record](docs/adr/0010-stage-reactor-view-edits.md) keeps a project
+root and two child views for each built-in application. Display words
+18–41 supply the six slots at launch. Each slot holds a desk snapshot,
+its right rectangle and two packed name words. An empty slot has four
+zeros. Opening the desktop leaves each saved view available for recall.
+
+Ny stages one change per frame with
+`exec_anomalous_vessel_workspace_views_profile(slot, left, right, name0, name1)`.
+Use four zero words to clear a slot. A return of one means the next
+presentation will carry the request. Only the supervisor can confirm
+the updated collection. The workspace service never opens a profile file.
+
 ## Present a scene through QEMU
 
 Build the workspace service with `uniscreen_queue` in an assembled image
