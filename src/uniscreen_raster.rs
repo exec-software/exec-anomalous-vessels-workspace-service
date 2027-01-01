@@ -36,6 +36,7 @@ const round: u8 = 128;
 // The implicit, opaque base preserves the original display list contract.
 // Starting a group records a boundary without consuming a command slot.
 const layer_capacity: usize = 24;
+const _: () = assert!(capacity <= u16::MAX as usize && layer_capacity <= u16::MAX as usize);
 
 #[derive(Clone, Copy)]
 struct layer {
@@ -68,6 +69,20 @@ impl composition {
             count: 1,
             blur: 0,
         }
+    }
+
+    /// Snapshot primitive and explicit layer use before clearing a presented
+    /// list. Each word packs used slots below the 16-bit capacity. The base
+    /// never consumes a layer slot. Two zero words mean no valid reading.
+    pub fn usage_words(&self, command_count: usize) -> [i64; 2] {
+        let groups = self.count - 1;
+        if command_count > capacity || usize::from(self.groups[groups].first) > command_count {
+            return [0; 2];
+        }
+        [
+            ((capacity << 16) | command_count) as i64,
+            ((layer_capacity << 16) | groups) as i64,
+        ]
     }
 
     pub fn begin(&mut self, first: usize, x: i64, y: i64, w: i64, h: i64, opacity: i64) -> bool {
@@ -752,6 +767,33 @@ mod tests {
                 assert_eq!(pixel(&clipped, x), want, "({x},{y})");
             }
         }
+    }
+
+    #[test]
+    fn usage_words_exclude_the_base_and_preserve_completed_snapshots() {
+        let mut layers = composition::new();
+        let limits = [(capacity as i64) << 16, (layer_capacity as i64) << 16];
+        assert_eq!(layers.usage_words(0), limits);
+        assert!(layers.begin(3, 0, 0, 10, 20, 255));
+        assert!(layers.blur_before_next_group());
+        assert_eq!(layers.usage_words(2), [0; 2]);
+        assert_eq!(layers.usage_words(capacity + 1), [0; 2]);
+        let first = layers.usage_words(3);
+        // Empty and transparent groups still reserve a slot. The blur
+        // boundary and the implicit base do not.
+        assert!(layers.begin(3, 0, 0, 10, 20, 0));
+        assert_eq!(layers.usage_words(17), [limits[0] + 17, limits[1] + 2]);
+        assert_eq!(first, [limits[0] + 3, limits[1] + 1]);
+        for _ in 2..layer_capacity {
+            assert!(layers.begin(capacity, 0, 0, 1, 1, 255));
+        }
+        assert_eq!(
+            layers.usage_words(capacity),
+            [
+                limits[0] + capacity as i64,
+                limits[1] + layer_capacity as i64
+            ]
+        );
     }
 
     #[test]

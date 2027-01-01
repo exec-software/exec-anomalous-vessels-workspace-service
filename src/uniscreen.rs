@@ -48,6 +48,7 @@ struct transport {
     commands: &'static mut [primitive; raster::capacity],
     layers: raster::composition,
     count: usize,
+    last_usage: [i64; 2],
 }
 
 // Only this task can reach its BSS. Keep the list out of Ny's call stack.
@@ -102,6 +103,7 @@ extern "C" fn anomalous_workspace_service_run(
         commands: unsafe { &mut *list },
         layers: raster::composition::new(),
         count: 0,
+        last_usage: [0; 2],
     };
     active.store(&raw mut session, Ordering::Release);
     // SAFETY: The pinned assembler emits i32 @__ny_entry(). The aligned
@@ -221,6 +223,8 @@ extern "C" fn exec_anomalous_vessel_workspace_display_word(index: i64) -> i64 {
             13 => session.queue.readback_mode(),
             14..=17 => session.launch_desks[index as usize - 14],
             18..=41 => session.launch_views[index as usize - 18],
+            42 => session.last_usage[0],
+            43 => session.last_usage[1],
             _ => 0,
         }
     })
@@ -449,6 +453,9 @@ impl rite_bridge {
 impl transport {
     // The last checked reply acknowledges the full frame and readback.
     fn complete_frame(&mut self) -> i64 {
+        // Neither an unfinished queue batch nor a partial CPU replay can
+        // replace the pair visible to the next paint.
+        self.last_usage = self.layers.usage_words(self.count);
         self.count = 0;
         self.layers = raster::composition::new();
         0
